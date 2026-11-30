@@ -9,12 +9,33 @@ const SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) throw new Error('JWT_SECRET required');
 const TZ = 'Africa/Cairo';
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.set({
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    'Strict-Transport-Security': 'max-age=31536000',
+    'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  });
+  if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
+  next();
+});
+// request log: method, path, status, ms. Never bodies, query strings, tokens or passwords.
+app.use((req, res, next) => {
+  if (req.path === '/healthz') return next();
+  const t = Date.now();
+  res.on('finish', () => { if (req.path.startsWith('/api')) console.log(`${req.method} ${req.path.replace(/\d+/g, ':id')} ${res.statusCode} ${Date.now() - t}ms`); });
+  next();
+});
 app.use(express.json({ limit: '100kb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res, p) => { if (p.endsWith('sw.js')) res.set('Cache-Control', 'no-cache'); } }));
 
 class HttpError extends Error { constructor(s, m, code) { super(m); this.status = s; this.code = code; } }
 const bad = (m, code) => new HttpError(400, m, code);
+// every :id in a path must be a positive 32-bit integer, otherwise 404 (stops NaN/overflow reaching SQL)
+app.param('id', (req, res, next, v) => (/^\d{1,9}$/.test(v) && +v > 0 ? next() : next(new HttpError(404, 'غير موجود'))));
+const cents = (x) => Math.round(Number(x) * 100);
 const h = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
 // ---------- helpers ----------
@@ -34,29 +55,52 @@ const TODAY = `(now() AT TIME ZONE '${TZ}')::date`;
 const MONTH = `date_trunc('month', created_at AT TIME ZONE '${TZ}') = date_trunc('month', now() AT TIME ZONE '${TZ}')`;
 
 // ---------- auth ----------
-const hits = new Map();
-const limiter = (req, res, next) => {
-  const k = req.ip; const now = Date.now();
-  const arr = (hits.get(k) || []).filter((t) => now - t < 15 * 60 * 1000);
-  if (arr.length >= 20) return res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
-  arr.push(now); hits.set(k, arr); next();
+const buckets = new Map();
+const hit = (key, max, windowMs) => {
+  const now = Date.now(); const arr = (buckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (arr.length >= max) { buckets.set(key, arr); return false; }
+  arr.push(now); buckets.set(key, arr); return true;
 };
-const sign = (u) => jwt.sign({ id: u.id, shop: u.shop_id, role: u.role, name: u.name }, SECRET, { expiresIn: '12h' });
+setInterval(() => { const now = Date.now(); for (const [k, a] of buckets) if (!a.length || now - a[a.length - 1] > 3600e3) buckets.delete(k); }, 600e3).unref();
+const tooMany = (res) => res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
+const limiter = (req, res, next) => (hit('login:' + req.ip, 30, 15 * 60e3) ? next() : tooMany(res));
+const signupLimiter = (req, res, next) => (hit("signup:" + req.ip, 10, 3600e3) ? next() : tooMany(res));
+app.use('/api', (req, res, next) => (hit('api:' + req.ip, 900, 60e3) ? next() : tooMany(res)));
+const sign = (u) => jwt.sign({ id: u.id, shop: u.shop_id, role: u.role, name: u.name, pv: u.pw_ver || 0 }, SECRET, { expiresIn: '12h' });
+const DUMMY = bcrypt.hashSync('not-a-real-password', 10);
+const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (pw.length > 72) throw bad('كلمة السر طويلة جدا'); };
 const auth = h(async (req, res, next) => {
   const t = (req.headers.authorization || '').replace('Bearer ', '');
   try { req.user = jwt.verify(t, SECRET); } catch { throw new HttpError(401, 'سجل دخول من جديد'); }
-  const u = await db.query('SELECT active, role FROM users WHERE id=$1', [req.user.id]);
-  if (!u.length || !u[0].active) throw new HttpError(401, 'الحساب موقوف');
+  const u = await db.query('SELECT active, role, pw_ver FROM users WHERE id=$1', [req.user.id]);
+  if (!u.length || !u[0].active || (u[0].pw_ver || 0) !== (req.user.pv || 0)) throw new HttpError(401, 'سجل دخول من جديد');
   req.user.role = u[0].role;
+  // Idempotency: a repeated POST with the same Idempotency-Key replays the first answer instead of running twice.
+  const key = req.method === 'POST' ? String(req.headers['idempotency-key'] || '').slice(0, 80) : '';
+  if (key) {
+    const k = req.user.id + ':' + key;
+    const ins = await db.query('INSERT INTO idem_keys(k) VALUES($1) ON CONFLICT DO NOTHING RETURNING k', [k]);
+    if (!ins.length) {
+      const row = (await db.query('SELECT status, body FROM idem_keys WHERE k=$1', [k]))[0];
+      if (row && row.body) return res.status(row.status).json(JSON.parse(row.body));
+      throw new HttpError(409, 'العملية لسه بتتنفذ، استنى ثانية');
+    }
+    const orig = res.json.bind(res);
+    res.json = (b) => {
+      const p = res.statusCode < 400 ? db.query('UPDATE idem_keys SET status=$2, body=$3 WHERE k=$1', [k, res.statusCode, JSON.stringify(b)]) : db.query('DELETE FROM idem_keys WHERE k=$1', [k]);
+      p.catch((e) => console.error('idem', e.message));
+      return orig(b);
+    };
+  }
   next();
 });
+const audit = (req, action, detail) => db.query('INSERT INTO audit_log(shop_id,user_id,action,detail) VALUES($1,$2,$3,$4)', [req.user.shop, req.user.id, action, detail ? JSON.stringify(detail).slice(0, 500) : null]).catch((e) => console.error('audit', e.message));
 const owner = (req, res, next) => (req.user.role === 'owner' ? next() : next(new HttpError(403, 'الصلاحية للمالك فقط')));
 
-app.post('/api/signup', limiter, h(async (req, res) => {
+app.post('/api/signup', signupLimiter, h(async (req, res) => {
   const shop = str(req.body.shop, 'اسم المحل'), name = str(req.body.name, 'الاسم');
   const username = str(req.body.username, 'اسم المستخدم', 40).toLowerCase();
-  const pw = String(req.body.password || '');
-  if (pw.length < 6) throw bad('كلمة السر 6 حروف على الأقل');
+  const pw = String(req.body.password || ''); pwOk(pw);
   if (!/^[a-z0-9_.]+$/.test(username)) throw bad('اسم المستخدم حروف إنجليزي وأرقام فقط');
   const hash = await bcrypt.hash(pw, 10);
   const u = await db.tx(async (q) => {
@@ -67,10 +111,12 @@ app.post('/api/signup', limiter, h(async (req, res) => {
   res.json({ token: sign(u), user: { name: u.name, role: u.role } });
 }));
 app.post('/api/login', limiter, h(async (req, res) => {
-  const r = await db.query('SELECT * FROM users WHERE username=$1', [String(req.body.username || '').toLowerCase().trim()]);
-  const u = r[0];
-  const ok = u && u.active && (await bcrypt.compare(String(req.body.password || ''), u.pass_hash));
-  if (!ok) throw new HttpError(401, 'بيانات الدخول غلط');
+  const uname = String(req.body.username || '').toLowerCase().trim().slice(0, 40);
+  if ((buckets.get('fail:' + uname) || []).filter((t) => Date.now() - t < 15 * 60e3).length >= 8) return tooMany(res);
+  const u = (await db.query('SELECT * FROM users WHERE username=$1', [uname]))[0];
+  const ok = (await bcrypt.compare(String(req.body.password || '').slice(0, 200), u ? u.pass_hash : DUMMY)) && u && u.active;
+  if (!ok) { hit('fail:' + uname, 1e9, 15 * 60e3); throw new HttpError(401, 'بيانات الدخول غلط'); }
+  buckets.delete('fail:' + uname);
   res.json({ token: sign(u), user: { name: u.name, role: u.role } });
 }));
 app.get('/api/me', auth, h(async (req, res) => {
@@ -80,6 +126,7 @@ app.get('/api/me', auth, h(async (req, res) => {
 app.put('/api/shop', auth, owner, h(async (req, res) => {
   await db.query('UPDATE shops SET name=$1, opening_cash=$2 WHERE id=$3',
     [str(req.body.name, 'اسم المحل'), num(req.body.opening_cash ?? 0, 'رصيد الدرج', { allowZero: true }), req.user.shop]);
+  audit(req, 'shop_update', { opening_cash: req.body.opening_cash });
   res.json({ ok: true });
 }));
 
@@ -90,21 +137,34 @@ app.get('/api/users', auth, owner, h(async (req, res) => {
 app.post('/api/users', auth, owner, h(async (req, res) => {
   const username = str(req.body.username, 'اسم المستخدم', 40).toLowerCase();
   if (!/^[a-z0-9_.]+$/.test(username)) throw bad('اسم المستخدم حروف إنجليزي وأرقام فقط');
-  const pw = String(req.body.password || ''); if (pw.length < 6) throw bad('كلمة السر 6 حروف على الأقل');
+  const pw = String(req.body.password || ''); pwOk(pw);
   if ((await db.query('SELECT 1 FROM users WHERE username=$1', [username])).length) throw bad('اسم المستخدم مستخدم قبل كده');
   await db.query(`INSERT INTO users(shop_id,name,username,pass_hash,role) VALUES($1,$2,$3,$4,'staff')`,
     [req.user.shop, str(req.body.name, 'الاسم'), username, await bcrypt.hash(pw, 10)]);
+  audit(req, 'staff_add', { username });
   res.json({ ok: true });
 }));
 app.put('/api/users/:id', auth, owner, h(async (req, res) => {
   const id = +req.params.id;
   if (id === req.user.id) throw bad('مينفعش توقف نفسك');
+  const t = (await db.query('SELECT id, role FROM users WHERE id=$1 AND shop_id=$2', [id, req.user.shop]))[0];
+  if (!t) throw new HttpError(404, 'الموظف مش موجود');
+  if (t.role === 'owner') throw new HttpError(403, 'مينفعش تعدل المالك');
   if (req.body.password) {
-    if (String(req.body.password).length < 6) throw bad('كلمة السر 6 حروف على الأقل');
-    await db.query('UPDATE users SET pass_hash=$1 WHERE id=$2 AND shop_id=$3', [await bcrypt.hash(String(req.body.password), 10), id, req.user.shop]);
+    const pw = String(req.body.password); pwOk(pw);
+    await db.query('UPDATE users SET pass_hash=$1, pw_ver=pw_ver+1 WHERE id=$2 AND shop_id=$3', [await bcrypt.hash(pw, 10), id, req.user.shop]);
+    audit(req, 'staff_password', { id });
   }
-  if (typeof req.body.active === 'boolean') await db.query('UPDATE users SET active=$1 WHERE id=$2 AND shop_id=$3', [req.body.active, id, req.user.shop]);
+  if (typeof req.body.active === 'boolean') { await db.query('UPDATE users SET active=$1 WHERE id=$2 AND shop_id=$3', [req.body.active, id, req.user.shop]); audit(req, 'staff_active', { id, active: req.body.active }); }
   res.json({ ok: true });
+}));
+app.post('/api/me/password', auth, h(async (req, res) => {
+  const u = (await db.query('SELECT * FROM users WHERE id=$1', [req.user.id]))[0];
+  if (!(await bcrypt.compare(String(req.body.old || '').slice(0, 200), u.pass_hash))) throw new HttpError(403, 'كلمة السر الحالية غلط');
+  const pw = String(req.body.password || ''); pwOk(pw);
+  const r = (await db.query('UPDATE users SET pass_hash=$1, pw_ver=pw_ver+1 WHERE id=$2 RETURNING *', [await bcrypt.hash(pw, 10), u.id]))[0];
+  audit(req, 'password_change', null);
+  res.json({ token: sign(r) });
 }));
 
 // ---------- wallets ----------
@@ -132,13 +192,16 @@ app.put('/api/wallets/:id', auth, owner, h(async (req, res) => {
     [str(b.name, 'اسم المحفظة', 60), str(b.number, 'الرقم', 30, false), num(b.daily_limit, 'الحد اليومي'), num(b.monthly_limit, 'الحد الشهري'),
       b.active !== false, +req.params.id, req.user.shop]);
   if (!r.length) throw new HttpError(404, 'المحفظة مش موجودة');
+  audit(req, 'wallet_edit', { id: +req.params.id, daily: b.daily_limit, monthly: b.monthly_limit, active: b.active !== false });
   res.json({ ok: true });
 }));
 app.post('/api/wallets/:id/adjust', auth, owner, h(async (req, res) => {
   // owner corrects a wallet balance to the real figure (stock-take); logged as a note-less correction on the wallet only
   const bal = num(req.body.balance, 'الرصيد', { allowZero: true });
+  const old = (await db.query('SELECT balance FROM wallets WHERE id=$1 AND shop_id=$2', [+req.params.id, req.user.shop]))[0];
   const r = await db.query('UPDATE wallets SET balance=$1 WHERE id=$2 AND shop_id=$3 RETURNING id', [bal, +req.params.id, req.user.shop]);
   if (!r.length) throw new HttpError(404, 'المحفظة مش موجودة');
+  audit(req, 'wallet_adjust', { id: +req.params.id, from: old.balance, to: bal });
   res.json({ ok: true });
 }));
 
@@ -158,13 +221,13 @@ app.post('/api/transactions', auth, h(async (req, res) => {
         COALESCE(SUM(amount) FILTER (WHERE ${MONTH}),0) AS m
       FROM transactions t WHERE t.wallet_id=$1 AND NOT t.voided AND ${dir}`, [w.id]))[0];
     if (!force) {
-      if (u.d + amount > w.daily_limit) throw new HttpError(409, `العملية هتعدي الحد اليومي (${w.daily_limit - u.d} متبقي)`, 'limit');
-      if (u.m + amount > w.monthly_limit) throw new HttpError(409, `العملية هتعدي الحد الشهري (${w.monthly_limit - u.m} متبقي)`, 'limit');
+      if (cents(u.d) + cents(amount) > cents(w.daily_limit)) throw new HttpError(409, `العملية هتعدي الحد اليومي (${(cents(w.daily_limit) - cents(u.d)) / 100} متبقي)`, 'limit');
+      if (cents(u.m) + cents(amount) > cents(w.monthly_limit)) throw new HttpError(409, `العملية هتعدي الحد الشهري (${(cents(w.monthly_limit) - cents(u.m)) / 100} متبقي)`, 'limit');
     }
     const walletDelta = b.type === 'withdraw' ? amount : -amount;
     const cashDelta = b.type === 'withdraw' ? -(amount - commission) : amount + commission;
     if (b.type === 'withdraw' && commission > amount) throw bad('العمولة أكبر من المبلغ');
-    if (!force && w.balance + walletDelta < 0) throw new HttpError(409, `رصيد المحفظة مش كفاية (${w.balance})`, 'balance');
+    if (!force && cents(w.balance) + cents(walletDelta) < 0) throw new HttpError(409, `رصيد المحفظة مش كفاية (${w.balance})`, 'balance');
     await q('UPDATE wallets SET balance=balance+$1 WHERE id=$2', [walletDelta, w.id]);
     return (await q(`INSERT INTO transactions(shop_id,wallet_id,type,amount,commission,cash_delta,wallet_delta,customer_phone,note,user_id)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [req.user.shop, w.id, b.type, amount, commission, cashDelta, walletDelta, phone, note, req.user.id]))[0];
@@ -184,9 +247,12 @@ app.post('/api/transactions/:id/void', auth, owner, h(async (req, res) => {
     const t = (await q('SELECT * FROM transactions WHERE id=$1 AND shop_id=$2 FOR UPDATE', [+req.params.id, req.user.shop]))[0];
     if (!t) throw new HttpError(404, 'العملية مش موجودة');
     if (t.voided) throw bad('العملية ملغية قبل كده');
+    const w = (await q('SELECT balance FROM wallets WHERE id=$1 FOR UPDATE', [t.wallet_id]))[0];
+    if (cents(w.balance) - cents(t.wallet_delta) < 0) throw new HttpError(409, `مينفعش تلغي: رصيد المحفظة (${w.balance}) مش هيكفي. اعمل جرد للرصيد الأول لو فعلا فيه فرق`, 'balance');
     await q('UPDATE transactions SET voided=true WHERE id=$1', [t.id]);
     await q('UPDATE wallets SET balance=balance-$1 WHERE id=$2', [t.wallet_delta, t.wallet_id]);
   });
+  audit(req, 'tx_void', { id: +req.params.id });
   res.json({ ok: true });
 }));
 
@@ -210,10 +276,10 @@ app.post('/api/customers/:id/debts', auth, h(async (req, res) => {
   if (!['debt', 'payment'].includes(req.body.kind)) throw bad('نوع غلط');
   const amount = num(req.body.amount, 'المبلغ');
   await db.tx(async (q) => {
-    if (!(await q('SELECT 1 FROM customers WHERE id=$1 AND shop_id=$2', [+req.params.id, req.user.shop])).length) throw new HttpError(404, 'العميل مش موجود');
+    if (!(await q('SELECT 1 FROM customers WHERE id=$1 AND shop_id=$2 FOR UPDATE', [+req.params.id, req.user.shop])).length) throw new HttpError(404, 'العميل مش موجود');
     if (req.body.kind === 'payment') {
       const b = (await q(`SELECT COALESCE(SUM(CASE kind WHEN 'debt' THEN amount ELSE -amount END),0) AS b FROM debts WHERE customer_id=$1`, [+req.params.id]))[0].b;
-      if (amount > b) throw bad(`السداد أكبر من المديونية (${b})`);
+      if (cents(amount) > cents(b)) throw bad(`السداد أكبر من المديونية (${b})`);
     }
     await q('INSERT INTO debts(shop_id,customer_id,kind,amount,note,user_id) VALUES($1,$2,$3,$4,$5,$6)',
       [req.user.shop, +req.params.id, req.body.kind, amount, str(req.body.note, 'ملاحظة', 200, false), req.user.id]);
@@ -231,7 +297,10 @@ app.post('/api/expenses', auth, h(async (req, res) => {
   res.json({ ok: true });
 }));
 app.delete('/api/expenses/:id', auth, owner, h(async (req, res) => {
-  await db.query('DELETE FROM expenses WHERE id=$1 AND shop_id=$2', [+req.params.id, req.user.shop]); res.json({ ok: true });
+  const d = await db.query('DELETE FROM expenses WHERE id=$1 AND shop_id=$2 RETURNING title, amount', [+req.params.id, req.user.shop]);
+  if (!d.length) throw new HttpError(404, 'مش موجود');
+  audit(req, 'expense_delete', d[0]);
+  res.json({ ok: true });
 }));
 
 // ---------- installments ----------
@@ -281,7 +350,7 @@ app.get('/api/plans/:id', auth, h(async (req, res) => {
 app.post('/api/plans/:id/pay', auth, h(async (req, res) => {
   let left = Math.round(num(req.body.amount, 'المبلغ') * 100);
   await db.tx(async (q) => {
-    if (!(await q('SELECT 1 FROM plans WHERE id=$1 AND shop_id=$2', [+req.params.id, req.user.shop])).length) throw new HttpError(404, 'الخطة مش موجودة');
+    if (!(await q('SELECT 1 FROM plans WHERE id=$1 AND shop_id=$2 FOR UPDATE', [+req.params.id, req.user.shop])).length) throw new HttpError(404, 'الخطة مش موجودة');
     const items = await q('SELECT id, amount, paid FROM plan_items WHERE plan_id=$1 AND paid < amount ORDER BY due_date, id FOR UPDATE', [+req.params.id]);
     const due = items.reduce((s, i) => s + Math.round((i.amount - i.paid) * 100), 0);
     if (left > due) throw bad(`المبلغ أكبر من المتبقي (${due / 100})`);
@@ -342,18 +411,39 @@ app.get('/api/report', auth, owner, h(async (req, res) => {
   res.json({ range, by_type: byType, by_wallet: byWallet, commission, wallet_commission: R(walletCommission), machine_fees: mc.v, machine_ops: mc.n, sales_profit: R(sp.v), sales_revenue: sp.revenue, repairs_profit: R(rp.v), repairs_n: rp.n, expenses: ex.total, profit });
 }));
 
-require('./extra')(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TODAY });
-app.get('/healthz', (req, res) => res.json({ ok: true }));
+require('./extra')(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TODAY, cents, audit });
+require('./exports')(app, { db, auth, owner, h, audit });
+app.get('/api/audit', auth, owner, h(async (req, res) => {
+  res.json(await db.query(`SELECT a.id, a.action, a.detail, a.created_at, u.name AS by FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.shop_id=$1 ORDER BY a.id DESC LIMIT 100`, [req.user.shop]));
+}));
+app.get('/healthz', async (req, res) => {
+  try { await db.query('SELECT 1'); res.json({ ok: true }); } catch (e) { console.error('health', e.message); res.status(503).json({ ok: false }); }
+});
 app.use('/api', (req, res) => res.status(404).json({ error: 'غير موجود' }));
 app.use((err, req, res, next) => {
-  if (err.status) return res.status(err.status).json({ error: err.message, code: err.code });
-  console.error(err);
+  if (err.status && err.status < 500) return res.status(err.status).json({ error: err.type === 'entity.parse.failed' ? 'بيانات غلط' : err.message, code: err.code });
+  if (['22003', '22P02', '23514'].includes(err.code)) return res.status(400).json({ error: 'قيمة غير صحيحة' });
+  console.error('server error:', err.code || '', err.message, String(err.stack || '').split('\n')[1] || '');
   res.status(500).json({ error: 'حصل خطأ في السيرفر' });
 });
 
-async function start() {
-  for (const stmt of fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8').split(/;\s*\n/).filter((x) => x.trim())) await db.query(stmt);
-  const port = process.env.PORT || 3000;
-  return app.listen(port, () => console.log('cashdesk on', port));
+async function migrate() {
+  const stmts = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8').split(/;\s*\n/).filter((x) => x.trim());
+  await db.tx(async (q) => {
+    if (process.env.DATABASE_URL) await q('SELECT pg_advisory_xact_lock(727001)'); // two instances starting together never race
+    for (const s of stmts) await q(s);
+  });
+  await db.query(`DELETE FROM idem_keys WHERE created_at < now() - interval '2 days'`);
 }
-if (require.main === module) start(); else module.exports = { app, start };
+async function start() {
+  await migrate();
+  const port = process.env.PORT || 3000;
+  const srv = app.listen(port, () => console.log('cashdesk on', port));
+  srv.keepAliveTimeout = 65000;
+  return srv;
+}
+if (require.main === module) {
+  process.on('unhandledRejection', (e) => console.error('unhandledRejection', e && e.message));
+  start().then((srv) => process.on('SIGTERM', () => { console.log('shutting down'); srv.close(() => db.close().then(() => process.exit(0))); setTimeout(() => process.exit(0), 8000).unref(); }))
+    .catch((e) => { console.error('startup failed:', e.message); process.exit(1); });
+} else module.exports = { app, start };

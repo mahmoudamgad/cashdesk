@@ -1,5 +1,5 @@
 // Machines (Fawry/Aman/Masary), shortages & orders, repairs, products & sales.
-module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TODAY }) {
+module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TODAY, cents, audit }) {
   const S = (req) => req.user.shop;
   const int = (v, name, min = 1) => { const n = Number(v); if (!Number.isInteger(n) || n < min || n > 1e6) throw bad(`قيمة غير صحيحة: ${name}`); return n; };
 
@@ -16,8 +16,9 @@ module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, 
   }));
   app.put('/api/machines/:id', auth, owner, h(async (req, res) => {
     const b = req.body;
-    await db.query('UPDATE machines SET name=COALESCE($1,name), active=COALESCE($2,active) WHERE id=$3 AND shop_id=$4',
+    const r = await db.query('UPDATE machines SET name=COALESCE($1,name), active=COALESCE($2,active) WHERE id=$3 AND shop_id=$4 RETURNING id',
       [b.name ? str(b.name, 'الاسم', 60) : null, typeof b.active === 'boolean' ? b.active : null, +req.params.id, S(req)]);
+    if (!r.length) throw new HttpError(404, 'الماكينة مش موجودة');
     res.json({ ok: true });
   }));
   app.post('/api/machine-ops', auth, h(async (req, res) => {
@@ -30,7 +31,7 @@ module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, 
       if (!m || !m.active) throw bad('الماكينة غير متاحة');
       const md = b.kind === 'topup' ? amount : -amount;
       const cash = b.kind === 'topup' ? -amount : amount + fee;
-      if (m.balance + md < 0) throw new HttpError(409, `رصيد الماكينة مش كفاية (${m.balance})`, 'balance');
+      if (cents(m.balance) + cents(md) < 0) throw new HttpError(409, `رصيد الماكينة مش كفاية (${m.balance})`, 'balance');
       await q('UPDATE machines SET balance=balance+$1 WHERE id=$2', [md, m.id]);
       return (await q(`INSERT INTO machine_ops(shop_id,machine_id,kind,amount,fee,cash_delta,machine_delta,note,user_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
         [S(req), m.id, b.kind, amount, fee, cash, md, note, req.user.id]))[0];
@@ -46,9 +47,12 @@ module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, 
       const o = (await q('SELECT * FROM machine_ops WHERE id=$1 AND shop_id=$2 FOR UPDATE', [+req.params.id, S(req)]))[0];
       if (!o) throw new HttpError(404, 'العملية مش موجودة');
       if (o.voided) throw bad('العملية ملغية قبل كده');
+      const m = (await q('SELECT balance FROM machines WHERE id=$1 FOR UPDATE', [o.machine_id]))[0];
+      if (cents(m.balance) - cents(o.machine_delta) < 0) throw new HttpError(409, `مينفعش تلغي: رصيد الماكينة (${m.balance}) مش هيكفي`, 'balance');
       await q('UPDATE machine_ops SET voided=true WHERE id=$1', [o.id]);
       await q('UPDATE machines SET balance=balance-$1 WHERE id=$2', [o.machine_delta, o.machine_id]);
     });
+    audit(req, 'machine_op_void', { id: +req.params.id });
     res.json({ ok: true });
   }));
 
@@ -71,7 +75,9 @@ module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, 
     res.json({ ok: true });
   }));
   app.delete('/api/shortages/:id', auth, h(async (req, res) => {
-    await db.query('DELETE FROM shortages WHERE id=$1 AND shop_id=$2', [+req.params.id, S(req)]); res.json({ ok: true });
+    const d = await db.query('DELETE FROM shortages WHERE id=$1 AND shop_id=$2 RETURNING id', [+req.params.id, S(req)]);
+    if (!d.length) throw new HttpError(404, 'مش موجود');
+    res.json({ ok: true });
   }));
 
   // ---------- repairs ----------
@@ -115,9 +121,11 @@ module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, 
   }));
   app.put('/api/products/:id', auth, owner, h(async (req, res) => {
     const b = req.body;
-    await db.query(`UPDATE products SET name=COALESCE($1,name), price=COALESCE($2,price), cost=COALESCE($3,cost), min_stock=COALESCE($4,min_stock), active=COALESCE($5,active) WHERE id=$6 AND shop_id=$7`,
+    const r = await db.query(`UPDATE products SET name=COALESCE($1,name), price=COALESCE($2,price), cost=COALESCE($3,cost), min_stock=COALESCE($4,min_stock), active=COALESCE($5,active) WHERE id=$6 AND shop_id=$7 RETURNING id`,
       [b.name ? str(b.name, 'الاسم', 100) : null, b.price != null ? num(b.price, 'السعر') : null, b.cost != null ? num(b.cost, 'التكلفة', { allowZero: true }) : null,
         b.min_stock != null ? int(b.min_stock, 'حد الطلب', 0) : null, typeof b.active === 'boolean' ? b.active : null, +req.params.id, S(req)]);
+    if (!r.length) throw new HttpError(404, 'المنتج مش موجود');
+    audit(req, 'product_edit', { id: +req.params.id, price: b.price, cost: b.cost });
     res.json({ ok: true });
   }));
   app.post('/api/products/:id/restock', auth, h(async (req, res) => {
@@ -165,6 +173,7 @@ module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, 
       await q('UPDATE products SET stock=stock+$1 WHERE id=$2', [s.qty, s.product_id]);
       if (s.credit) await q(`INSERT INTO debts(shop_id,customer_id,kind,amount,note,user_id) VALUES($1,$2,'payment',$3,'إلغاء بيع',$4)`, [S(req), s.customer_id, s.total, req.user.id]);
     });
+    audit(req, 'sale_void', { id: +req.params.id });
     res.json({ ok: true });
   }));
 };

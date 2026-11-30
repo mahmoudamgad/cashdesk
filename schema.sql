@@ -64,4 +64,19 @@ CREATE TABLE IF NOT EXISTS sales (
 CREATE TABLE IF NOT EXISTS stock_in (
   id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops(id), product_id INT NOT NULL REFERENCES products(id),
   qty INT NOT NULL, unit_cost NUMERIC(14,2) NOT NULL, cash_delta NUMERIC(14,2) NOT NULL, user_id INT REFERENCES users(id),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now())
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pw_ver INT NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS idem_keys (
+  k TEXT PRIMARY KEY, status INT, body TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS audit_log (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL, user_id INT, action TEXT NOT NULL, detail TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS audit_shop ON audit_log(shop_id, id DESC);
+CREATE INDEX IF NOT EXISTS tx_wallet ON transactions(wallet_id, created_at);
+CREATE INDEX IF NOT EXISTS debts_cust ON debts(customer_id);
+CREATE INDEX IF NOT EXISTS plan_items_plan ON plan_items(plan_id);
+CREATE INDEX IF NOT EXISTS mops_shop ON machine_ops(shop_id, created_at);
+CREATE INDEX IF NOT EXISTS sales_shop ON sales(shop_id, created_at);
+CREATE INDEX IF NOT EXISTS repairs_shop ON repairs(shop_id, status);
+CREATE INDEX IF NOT EXISTS expenses_shop ON expenses(shop_id, created_at);
+CREATE INDEX IF NOT EXISTS customers_shop ON customers(shop_id);
+CREATE INDEX IF NOT EXISTS wallets_shop ON wallets(shop_id)

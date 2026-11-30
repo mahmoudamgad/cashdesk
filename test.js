@@ -9,7 +9,7 @@ const api = async (m, p, body, t = tok) => {
 };
 (async () => {
   const srv = await start();
-  let r = await api('POST', '/api/signup', { shop: 'محل النور', name: 'محمود', username: 'owner1', password: 'secret1' });
+  let r = await api('POST', '/api/signup', { shop: 'محل النور', name: 'محمود', username: 'owner1', password: 'secret123' });
   assert.equal(r.s, 200); tok = r.j.token; const ownerTok = tok;
   r = await api('POST', '/api/wallets', { name: 'فودافون 1', provider: 'فودافون كاش', number: '01000000000', balance: 10000, daily_limit: 60000, monthly_limit: 200000 });
   const w = r.j.id; assert(w);
@@ -100,7 +100,7 @@ const api = async (m, p, body, t = tok) => {
   r = await api('POST', '/api/sales', { product_id: pr, qty: 1 }); assert.equal(r.s, 200);
   tok = ownerTok;
   // isolation: other shop
-  r = await api('POST', '/api/signup', { shop: 'تاني', name: 'س', username: 'owner2', password: 'secret2' }); tok = r.j.token;
+  r = await api('POST', '/api/signup', { shop: 'تاني', name: 'س', username: 'owner2', password: 'secret456' }); tok = r.j.token;
   r = await api('GET', '/api/wallets'); assert.equal(r.j.length, 0);
   r = await api('POST', '/api/machine-ops', { machine_id: m, kind: 'topup', amount: 5 }); assert.equal(r.s, 400);
   r = await api('POST', `/api/products/${pr}/restock`, { qty: 1 }); assert.equal(r.s, 404);

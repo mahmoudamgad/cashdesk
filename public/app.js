@@ -7,12 +7,47 @@ const ftime = (d) => new Date(d).toLocaleTimeString('ar-EG-u-nu-latn', { hour: '
 const TYPES = { withdraw: ['سحب', '⬇️'], deposit: ['إيداع', '⬆️'], transfer: ['تحويل', '↗️'] };
 const state = { token: localStorage.getItem('cd_token'), me: null, wallets: [], tab: 'home', sub: 'debts' };
 
+// ---- network layer: slow-start banner, retries, idempotency keys ----
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2));
+let pending = 0, wakeTimer = null;
+function wake(on) {
+  let el = document.getElementById('wake');
+  if (!el) { el = document.createElement('div'); el.id = 'wake'; el.className = 'wake'; el.textContent = 'السيرفر بيصحى من النوم... أول مرة بتاخد حوالي دقيقة، استنى ومتقفلش الصفحة'; el.hidden = true; document.body.appendChild(el); }
+  pending += on ? 1 : -1;
+  if (on && !wakeTimer) wakeTimer = setTimeout(() => { if (pending > 0) el.hidden = false; }, 3500);
+  if (pending <= 0) { pending = 0; clearTimeout(wakeTimer); wakeTimer = null; el.hidden = true; }
+}
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(method, path, body) {
-  const r = await fetch('/api' + path, { method, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + (state.token || '') }, body: body ? JSON.stringify(body) : undefined });
-  const j = await r.json().catch(() => ({}));
-  if (r.status === 401 && state.token) { logout(); throw new Error(j.error || 'سجل دخول'); }
-  if (!r.ok) { const e = new Error(j.error || 'حصل خطأ'); e.code = j.code; throw e; }
-  return j;
+  if (!navigator.onLine) { const e = new Error('مفيش إنترنت. اتأكد من الاتصال وجرب تاني'); e.offline = true; throw e; }
+  const key = method === 'POST' ? uid() : null;
+  const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + (state.token || '') };
+  if (key) headers['idempotency-key'] = key;
+  const tries = method === 'GET' ? 5 : 3; // same key on every retry, so a retried POST can never run twice
+  wake(true);
+  try {
+    for (let i = 1; ; i++) {
+      let r;
+      try {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 70000);
+        r = await fetch('/api' + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: ctl.signal }).finally(() => clearTimeout(t));
+      } catch {
+        if (i < tries) { await sleepMs(2500); continue; }
+        throw new Error('السيرفر مش بيرد دلوقتي. جرب بعد شوية');
+      }
+      if ([502, 503, 504].includes(r.status) && i < tries) { await sleepMs(3000); continue; }
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401 && state.token) { logout(); throw Object.assign(new Error(j.error || 'سجل دخول'), { status: 401 }); }
+      if (!r.ok) { const e = new Error(j.error || 'حصل خطأ'); e.code = j.code; e.status = r.status; throw e; }
+      return j;
+    }
+  } finally { wake(false); }
+}
+async function download(path, name) {
+  const r = await fetch('/api' + path, { headers: { authorization: 'Bearer ' + state.token } });
+  if (!r.ok) throw new Error('تعذر التنزيل');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function toast(m, err) { const t = $('#toast'); t.textContent = m; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2800); }
 function logout() { localStorage.removeItem('cd_token'); state.token = null; state.me = null; render(); }
@@ -20,7 +55,8 @@ const isOwner = () => state.me && state.me.user.role === 'owner';
 function sheet(html) { const s = $('#sheet'); s.innerHTML = `<div class="sheet">${html}</div>`; s.hidden = false; s.onclick = (e) => { if (e.target === s) closeSheet(); }; }
 function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; }
 const val = (id) => document.getElementById(id).value;
-async function act(fn, okMsg) { try { await fn(); if (okMsg) toast(okMsg); } catch (e) { toast(e.message, true); } }
+let busy = false; // one action at a time: a double tap can never submit twice
+async function act(fn, okMsg) { if (busy) return; busy = true; document.body.classList.add('busy'); try { await fn(); if (okMsg) toast(okMsg); } catch (e) { toast(e.message, true); } finally { busy = false; document.body.classList.remove('busy'); } }
 
 // ---------- auth screen ----------
 function authView(mode = 'login') {
@@ -49,7 +85,10 @@ async function render() {
 }
 async function renderOnce() {
   if (!state.token) return authView();
-  try { state.me = await api('GET', '/me'); } catch { return authView(); }
+  try { state.me = await api('GET', '/me'); } catch (e) {
+    if (e.status === 401 || !state.token) return authView();
+    $('#app').innerHTML = `<div class="auth"><h1>💸 دفتر الكاش</h1><div class="card"><p>${esc(e.message)}</p><button class="btn" id="retry">إعادة المحاولة</button></div></div>`; $('#retry').onclick = () => render(); return;
+  }
   const tabs = [['home', '🏠', 'الرئيسية'], ['wallets', '👛', 'المحافظ'], ['new', '＋', ''], ['people', '📒', 'الديون'], ['more', '☰', 'المزيد']];
   $('#app').innerHTML = `<div id="view"></div><nav class="nav">${tabs.map(([k, i, l]) => `<a data-k="${k}" class="${(state.tab === k || (k === 'more' && !['home','wallets','people'].includes(state.tab))) ? 'on' : ''} ${k === 'new' ? 'plus' : ''}"><span>${i}</span>${l}</a>`).join('')}</nav>`;
   document.querySelectorAll('.nav a').forEach((a) => (a.onclick = () => (a.dataset.k === 'new' ? txSheet() : ((state.tab = a.dataset.k), render()))));
@@ -62,7 +101,7 @@ async function homeView() {
   const [d, tx] = await Promise.all([api('GET', '/dashboard'), api('GET', '/transactions?limit=8')]);
   $('#view').innerHTML = `<div class="hero"><div class="row"><div><small>أهلا ${esc(state.me.user.name)}</small><h1>${esc(state.me.shop.name)}</h1></div><span class="pill" style="background:rgba(255,255,255,.2);color:#fff">${isOwner() ? 'مالك' : 'موظف'}</span></div></div>
   <div class="pull"><div class="card"><small style="color:var(--mut)">إجمالي أرصدة المحافظ</small><div class="big">${money(d.wallets_total)} <small style="font-size:15px">ج.م</small></div>
-    ${d.cash != null ? `<div class="kv"><span>رصيد الدرج (كاش)</span><b>${money(d.cash)} ج</b></div>` : ''}</div>
+    ${d.cash != null ? `<div class="kv"><span>رصيد الدرج (كاش)</span><b>${money(d.cash)} ج</b></div>${d.cash < 0 ? '<div class="hint neg">⚠️ الدرج بالسالب. راجع الرصيد الافتتاحي في الإعدادات أو الجرد الفعلي.</div>' : ''}` : ''}</div>
   <div class="grid2" style="margin-bottom:14px"><div class="stat"><span>عمليات اليوم</span><b>${d.today.n}</b></div><div class="stat"><span>عمولة اليوم</span><b class="pos">${money(d.today.commission)}</b></div>
   <div class="stat"><span>ديون العملاء</span><b>${money(d.debts_owed)}</b></div><div class="stat"><span>أقساط متأخرة</span><b class="${d.installments.overdue > 0 ? 'neg' : ''}">${money(d.installments.overdue)}</b></div></div></div>
   <div class="shortcuts">${[['machines', '🖨️', 'الماكينات', d.extra.machines_total ? money(d.extra.machines_total) + ' ج' : ''], ['sales', '🛍️', 'المبيعات', d.extra.low_stock ? d.extra.low_stock + ' ناقص' : ''], ['repairs', '🔧', 'الصيانة', d.extra.repairs_ready ? d.extra.repairs_ready + ' جاهز' : d.extra.repairs_open ? d.extra.repairs_open + ' مفتوح' : ''], ['shortages', '📋', 'النواقص', d.extra.shortages_open ? d.extra.shortages_open + ' صنف' : ''], ['sms', '💬', 'رسالة SMS', '']].map(([k, i, l, n]) => `<a data-go="${k}"><span>${i}</span><b>${l}</b><small>${n}</small></a>`).join('')}</div>
@@ -197,9 +236,12 @@ async function moreView() {
   ${o ? `<div class="item" data-m="report" style="cursor:pointer"><div class="ico">📊</div><div class="t"><b>التقارير والأرباح</b><small>يومي وشهري</small></div></div>
   <div class="item" data-m="staff" style="cursor:pointer"><div class="ico">🧑‍💼</div><div class="t"><b>الكاشير والموظفين</b><small>إضافة وإيقاف</small></div></div>
   <div class="item" data-m="shop" style="cursor:pointer"><div class="ico">⚙️</div><div class="t"><b>إعدادات المحل</b><small>الاسم ورصيد الدرج الافتتاحي</small></div></div>` : ''}
+  <div class="item" data-m="account" style="cursor:pointer"><div class="ico">🔐</div><div class="t"><b>حسابي</b><small>تغيير كلمة السر</small></div></div>
+  ${o ? `<div class="item" data-m="backup" style="cursor:pointer"><div class="ico">💾</div><div class="t"><b>نسخة احتياطية وتصدير</b><small>تنزيل بياناتك JSON و CSV</small></div></div>
+  <div class="item" data-m="audit" style="cursor:pointer"><div class="ico">🛡️</div><div class="t"><b>سجل العمليات الحساسة</b><small>جرد، إلغاء، تعديل موظفين</small></div></div>` : ''}
   <div class="item" data-m="out" style="cursor:pointer"><div class="ico">🚪</div><div class="t"><b>تسجيل خروج</b></div></div></div>`;
   bindGo();
-  document.querySelectorAll('[data-m]').forEach((el) => (el.onclick = () => ({ expenses: expensesSheet, report: () => reportSheet('day'), staff: staffSheet, shop: shopSheet, out: logout }[el.dataset.m]())));
+  document.querySelectorAll('[data-m]').forEach((el) => (el.onclick = () => ({ expenses: expensesSheet, report: () => reportSheet('day'), staff: staffSheet, shop: shopSheet, account: accountSheet, backup: backupSheet, audit: auditSheet, out: logout }[el.dataset.m]())));
 }
 async function expensesSheet() {
   const list = isOwner() ? await api('GET', '/expenses') : [];
@@ -342,5 +384,26 @@ function smsSheet(text = '') {
   };
   $('#rd').onclick = read; if (text) read();
 }
+
+// ---------- account, backup, audit ----------
+function accountSheet() {
+  sheet(`<h3>تغيير كلمة السر</h3><label>كلمة السر الحالية</label><input id="po" type="password" autocomplete="current-password"><label>كلمة السر الجديدة (8 حروف على الأقل)</label><input id="pn" type="password" autocomplete="new-password">
+  <div class="hint">بعد التغيير بيتم تسجيل خروجك من أي جهاز تاني.</div><div style="margin-top:14px"><button class="btn" id="sv">تغيير</button></div>`);
+  $('#sv').onclick = () => act(async () => { const r = await api('POST', '/me/password', { old: val('po'), password: val('pn') }); state.token = r.token; localStorage.setItem('cd_token', r.token); closeSheet(); }, 'تم تغيير كلمة السر');
+}
+function backupSheet() {
+  const T = [['transactions', 'العمليات'], ['machine_ops', 'عمليات الماكينات'], ['sales', 'المبيعات'], ['expenses', 'المصروفات'], ['debts', 'الديون'], ['repairs', 'الصيانة'], ['wallets', 'المحافظ'], ['products', 'المنتجات']];
+  sheet(`<h3>نسخة احتياطية وتصدير</h3><div class="hint">حمّل نسخة كاملة من بياناتك واحتفظ بيها على جهازك أو Google Drive. الأفضل مرة في الأسبوع على الأقل. ملفات CSV بتفتح في Excel.</div>
+  <div style="margin:12px 0"><button class="btn" id="bj">⬇️ نسخة كاملة (JSON)</button></div>
+  <div class="grid2">${T.map(([k, l]) => `<button class="btn sec sm" data-csv="${k}">${l} (CSV)</button>`).join('')}</div>`);
+  $('#bj').onclick = () => act(() => download('/export/full.json', `cashdesk-backup-${new Date().toISOString().slice(0, 10)}.json`), 'تم التنزيل');
+  document.querySelectorAll('[data-csv]').forEach((b) => (b.onclick = () => act(() => download(`/export/${b.dataset.csv}.csv`, `${b.dataset.csv}.csv`), 'تم التنزيل')));
+}
+const AUD = { wallet_adjust: 'جرد رصيد محفظة', wallet_edit: 'تعديل محفظة', tx_void: 'إلغاء عملية', machine_op_void: 'إلغاء عملية ماكينة', sale_void: 'إلغاء بيع', product_edit: 'تعديل منتج', expense_delete: 'حذف مصروف', shop_update: 'تعديل إعدادات المحل', staff_add: 'إضافة موظف', staff_password: 'تغيير كلمة سر موظف', staff_active: 'إيقاف/تفعيل موظف', password_change: 'تغيير كلمة السر', export_json: 'تنزيل نسخة كاملة', export_csv: 'تصدير CSV' };
+async function auditSheet() {
+  const l = await api('GET', '/audit');
+  sheet(`<h3>سجل العمليات الحساسة</h3>${l.map((a) => `<div class="kv"><span>${esc(AUD[a.action] || a.action)} · ${esc(a.by || '')}<br><small style="color:var(--mut)">${esc(a.detail || '')}</small></span><small>${fdate(a.created_at)} ${ftime(a.created_at)}</small></div>`).join('') || '<div class="empty">مفيش سجل لسه.</div>'}`);
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 render().then(() => { const t = new URLSearchParams(location.search).get('text'); if (t && state.token) { history.replaceState(null, '', '/'); smsSheet(t); } });
