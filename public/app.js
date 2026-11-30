@@ -41,7 +41,13 @@ function authView(mode = 'login') {
 }
 
 // ---------- shell ----------
+let rendering = false, again = false;
 async function render() {
+  if (rendering) { again = true; return; }
+  rendering = true;
+  try { do { again = false; await renderOnce(); } while (again); } finally { rendering = false; }
+}
+async function renderOnce() {
   if (!state.token) return authView();
   try { state.me = await api('GET', '/me'); } catch { return authView(); }
   const tabs = [['home', '🏠', 'الرئيسية'], ['wallets', '👛', 'المحافظ'], ['new', '＋', ''], ['people', '📒', 'الديون'], ['more', '☰', 'المزيد']];
