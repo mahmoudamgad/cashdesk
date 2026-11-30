@@ -22,11 +22,11 @@ await T('بيع','button');await ty('#sq','3');await pg.click('#sv');await sleep
 await pg.screenshot({path:'/downloads/m-2.png'});
 // repair
 await pg.click('.nav a[data-k=more]');await sleep(1800);await T('الصيانة','.item');await T('جهاز جديد','button');await ty('#rd','سامسونج A12');await ty('#rn','علي');await ty('#ri','الشاشة مكسورة');await ty('#rpr','800');await ty('#rdp','200');await pg.click('#sv');await sleep(1200);
-await T('سامسونج A12','.item');await ty('#xc','300');await pg.click('#nx');await sleep(1000);
+await T('سامسونج A12','.item');await ty('#xc','300');await pg.click('#nx');await sleep(2500);
 await pg.screenshot({path:'/downloads/m-3.png'});
 // shortage
 await pg.click('.nav a[data-k=more]');await sleep(1800);await T('النواقص والطلبيات','.item');await T('صنف ناقص','button');await ty('#si','شاحن تايب سي');await ty('#sqn','10');await ty('#ssu','الأمل');await pg.click('#sv');await sleep(1200);
-await T('اتطلب','a');await pg.screenshot({path:'/downloads/m-4.png'});
+await T('اتطلب','a');await sleep(800);await pg.screenshot({path:'/downloads/m-4.png'});
 // SMS
 await pg.click('.nav a[data-k=more]');await sleep(1800);await T('قراءة رسالة SMS','.item');await pg.type('#smst','تم استلام مبلغ 1,500.00 جنيه من 01012345678 بنجاح. رصيدك الحالي 4,200.50 جنيه');await pg.click('#rd');await sleep(600);
 await pg.screenshot({path:'/downloads/m-5.png'});
