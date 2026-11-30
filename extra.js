@@ -100,6 +100,7 @@ module.exports = function mount(app, { db, auth, owner, h, bad, HttpError, num, 
       if (r.status === 'delivered') throw bad('الجهاز اتسلم قبل كده');
       const price = b.price != null ? num(b.price, 'السعر', { allowZero: true }) : r.price;
       const cost = b.cost != null ? num(b.cost, 'التكلفة', { allowZero: true }) : r.cost;
+      if (cents(price) < cents(r.paid)) throw bad('السعر أقل من المبلغ المدفوع مقدما');
       const status = b.status || r.status;
       if (!['received', 'repairing', 'ready', 'delivered'].includes(status)) throw bad('حالة غلط');
       let paid = r.paid;

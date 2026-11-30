@@ -79,7 +79,7 @@ const signupLimiter = (req, res, next) => (hit("signup:" + req.ip, 10, 3600e3) ?
 app.use('/api', (req, res, next) => (hit('api:' + req.ip, 900, 60e3) ? next() : tooMany(res)));
 const sign = (u) => jwt.sign({ id: u.id, shop: u.shop_id, role: u.role, name: u.name, pv: u.pw_ver || 0 }, SECRET, { expiresIn: '12h', algorithm: 'HS256' });
 const DUMMY = bcrypt.hashSync('not-a-real-password', 10);
-const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (pw.length > 72) throw bad('كلمة السر طويلة جدا'); };
+const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (Buffer.byteLength(pw) > 72) throw bad('كلمة السر طويلة جدا (أقصى 72 بايت، حوالي 36 حرف عربي)'); };
 const auth = h(async (req, res, next) => {
   const t = (req.headers.authorization || '').replace('Bearer ', '');
   try { req.user = jwt.verify(t, SECRET, { algorithms: ['HS256'] }); } catch { throw new HttpError(401, 'سجل دخول من جديد'); }
@@ -94,7 +94,10 @@ const auth = h(async (req, res, next) => {
     if (!ins.length) {
       const row = (await db.query('SELECT status, body FROM idem_keys WHERE k=$1', [k]))[0];
       if (row && row.body) return res.status(row.status).json(JSON.parse(row.body));
-      throw new HttpError(409, 'العملية لسه بتتنفذ، استنى ثانية');
+      // a key left without an answer for 60s+ belongs to a request that died (crash/restart): free it so the retry can run
+      const stale = await db.query(`DELETE FROM idem_keys WHERE k=$1 AND body IS NULL AND created_at < now() - interval '60 seconds' RETURNING k`, [k]);
+      if (!stale.length) throw new HttpError(409, 'العملية لسه بتتنفذ، استنى ثانية');
+      await db.query('INSERT INTO idem_keys(k) VALUES($1) ON CONFLICT DO NOTHING', [k]);
     }
     const orig = res.json.bind(res);
     res.json = (b) => {
@@ -136,11 +139,13 @@ app.post('/api/signup', signupLimiter, h(async (req, res) => {
 }));
 app.post('/api/login', limiter, h(async (req, res) => {
   const uname = String(req.body.username || '').toLowerCase().trim().slice(0, 40);
-  if ((buckets.get('fail:' + uname) || []).filter((t) => Date.now() - t < 15 * 60e3).length >= 8) return tooMany(res);
+  const recent = (k) => (buckets.get(k) || []).filter((t) => Date.now() - t < 15 * 60e3).length;
+  // 8 failures from one IP on one name, or 40 from anywhere: so a stranger can't lock the real owner out by guessing
+  if (recent('fail:' + uname + ':' + req.ip) >= 8 || recent('fail:' + uname) >= 40) return tooMany(res);
   const u = (await db.query('SELECT * FROM users WHERE username=$1', [uname]))[0];
   const ok = (await bcrypt.compare(String(req.body.password || '').slice(0, 200), u ? u.pass_hash : DUMMY)) && u && u.active;
-  if (!ok) { hit('fail:' + uname, 1e9, 15 * 60e3); throw new HttpError(401, 'بيانات الدخول غلط'); }
-  buckets.delete('fail:' + uname);
+  if (!ok) { hit('fail:' + uname, 1e9, 15 * 60e3); hit('fail:' + uname + ':' + req.ip, 1e9, 15 * 60e3); throw new HttpError(401, 'بيانات الدخول غلط'); }
+  buckets.delete('fail:' + uname + ':' + req.ip);
   res.json({ token: sign(u), user: { name: u.name, role: u.role } });
 }));
 app.get('/api/me', auth, h(async (req, res) => {
@@ -246,6 +251,7 @@ app.post('/api/transactions', auth, h(async (req, res) => {
         COALESCE(SUM(amount) FILTER (WHERE ${DAY} = ${TODAY}),0) AS d,
         COALESCE(SUM(amount) FILTER (WHERE ${MONTH}),0) AS m
       FROM transactions t WHERE t.wallet_id=$1 AND NOT t.voided AND ${dir}`, [w.id]))[0];
+    if (force && (cents(u.d) + cents(amount) > cents(w.daily_limit) || cents(u.m) + cents(amount) > cents(w.monthly_limit) || cents(w.balance) + cents(b.type === 'withdraw' ? amount : -amount) < 0)) audit(req, 'tx_force', { wallet: w.id, type: b.type, amount });
     if (!force) {
       if (cents(u.d) + cents(amount) > cents(w.daily_limit)) throw new HttpError(409, `العملية هتعدي الحد اليومي (${(cents(w.daily_limit) - cents(u.d)) / 100} متبقي)`, 'limit');
       if (cents(u.m) + cents(amount) > cents(w.monthly_limit)) throw new HttpError(409, `العملية هتعدي الحد الشهري (${(cents(w.monthly_limit) - cents(u.m)) / 100} متبقي)`, 'limit');
@@ -261,7 +267,7 @@ app.post('/api/transactions', auth, h(async (req, res) => {
   res.json(out);
 }));
 app.get('/api/transactions', auth, h(async (req, res) => {
-  const lim = Math.min(+req.query.limit || 50, 200);
+  const lim = Math.max(1, Math.min(Math.floor(+req.query.limit) || 50, 200));
   const params = [req.user.shop, lim]; let where = '';
   if (req.query.date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)) { params.push(req.query.date); where = ` AND ${DAY.replace(/created_at/g, 't.created_at')} = $3`; }
   res.json(await db.query(`SELECT t.id, t.type, t.amount, t.commission, t.customer_phone, t.note, t.voided, t.created_at,
@@ -460,7 +466,7 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'غير موجود' 
 app.use((err, req, res, next) => {
   if (err.status && err.status < 500) return res.status(err.status).json({ error: err.type === 'entity.parse.failed' ? 'بيانات غلط' : err.message, code: err.code });
   if (err.code === '23505') return res.status(409).json({ error: 'البيانات دي موجودة قبل كده' });
-  if (['22003', '22P02', '23514'].includes(err.code)) return res.status(400).json({ error: 'قيمة غير صحيحة' });
+  if (['22003', '22P02', '23514', '22007', '22008', '2201W', '22023'].includes(err.code)) return res.status(400).json({ error: 'قيمة غير صحيحة' });
   log('error', 'server_error', { code: err.code || '', msg: err.message, at: String(err.stack || '').split('\n')[1] || '' });
   res.status(500).json({ error: 'حصل خطأ في السيرفر' });
 });
