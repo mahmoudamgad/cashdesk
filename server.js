@@ -80,12 +80,21 @@ app.use('/api', (req, res, next) => (hit('api:' + req.ip, 900, 60e3) ? next() : 
 const sign = (u) => jwt.sign({ id: u.id, shop: u.shop_id, role: u.role, name: u.name, pv: u.pw_ver || 0 }, SECRET, { expiresIn: '12h', algorithm: 'HS256' });
 const DUMMY = bcrypt.hashSync('not-a-real-password', 10);
 const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (Buffer.byteLength(pw) > 72) throw bad('كلمة السر طويلة جدا (أقصى 72 بايت، حوالي 36 حرف عربي)'); };
+const userCache = new Map();
+setInterval(() => userCache.clear(), 600e3).unref();
 const auth = h(async (req, res, next) => {
   const t = (req.headers.authorization || '').replace('Bearer ', '');
   try { req.user = jwt.verify(t, SECRET, { algorithms: ['HS256'] }); } catch { throw new HttpError(401, 'سجل دخول من جديد'); }
-  const u = await db.query('SELECT active, role, pw_ver FROM users WHERE id=$1', [req.user.id]);
-  if (!u.length || !u[0].active || (u[0].pw_ver || 0) !== (req.user.pv || 0)) throw new HttpError(401, 'سجل دخول من جديد');
-  req.user.role = u[0].role;
+  // user row cached 15s (saves a database round trip per request). Every change to a user clears it, so a deactivation or
+  // password change takes effect on the next request (single instance; with several instances the worst case is 15s).
+  let u = userCache.get(req.user.id);
+  if (!u || Date.now() - u.at > 15e3) {
+    const rows = await db.query('SELECT active, role, pw_ver FROM users WHERE id=$1', [req.user.id]);
+    u = rows.length ? { ...rows[0], at: Date.now() } : null;
+    if (u) userCache.set(req.user.id, u); else userCache.delete(req.user.id);
+  }
+  if (!u || !u.active || (u.pw_ver || 0) !== (req.user.pv || 0)) throw new HttpError(401, 'سجل دخول من جديد');
+  req.user.role = u.role;
   // Idempotency: a repeated POST with the same Idempotency-Key replays the first answer instead of running twice.
   const key = req.method === 'POST' ? String(req.headers['idempotency-key'] || '').slice(0, 80) : '';
   if (key) {
@@ -176,6 +185,7 @@ app.post('/api/users', auth, owner, h(async (req, res) => {
 app.put('/api/users/:id', auth, owner, h(async (req, res) => {
   const id = +req.params.id;
   if (id === req.user.id) throw bad('مينفعش توقف نفسك');
+  userCache.delete(id);
   const t = (await db.query('SELECT id, role FROM users WHERE id=$1 AND shop_id=$2', [id, req.user.shop]))[0];
   if (!t) throw new HttpError(404, 'الموظف مش موجود');
   if (t.role === 'owner') throw new HttpError(403, 'مينفعش تعدل المالك');
@@ -185,6 +195,7 @@ app.put('/api/users/:id', auth, owner, h(async (req, res) => {
     audit(req, 'staff_password', { id });
   }
   if (typeof req.body.active === 'boolean') { await db.query('UPDATE users SET active=$1 WHERE id=$2 AND shop_id=$3', [req.body.active, id, req.user.shop]); audit(req, 'staff_active', { id, active: req.body.active }); }
+  userCache.delete(id);
   res.json({ ok: true });
 }));
 app.post('/api/me/password', auth, h(async (req, res) => {
@@ -193,6 +204,7 @@ app.post('/api/me/password', auth, h(async (req, res) => {
   if (!(await bcrypt.compare(String(req.body.old || '').slice(0, 200), u.pass_hash))) throw new HttpError(403, 'كلمة السر الحالية غلط');
   const pw = String(req.body.password || ''); pwOk(pw);
   const r = (await db.query('UPDATE users SET pass_hash=$1, pw_ver=pw_ver+1 WHERE id=$2 RETURNING *', [await bcrypt.hash(pw, 10), u.id]))[0];
+  userCache.delete(u.id);
   audit(req, 'password_change', null);
   res.json({ token: sign(r) });
 }));
@@ -398,27 +410,30 @@ app.post('/api/plans/:id/pay', auth, h(async (req, res) => {
 
 // ---------- reports ----------
 app.get('/api/dashboard', auth, h(async (req, res) => {
-  const s = req.user.shop;
-  const [t] = await db.query(`SELECT COUNT(*)::int AS n, COALESCE(SUM(amount),0) AS volume, COALESCE(SUM(commission),0) AS commission
-    FROM transactions WHERE shop_id=$1 AND NOT voided AND ${DAY} = ${TODAY}`, [s]);
-  const [wb] = await db.query('SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) AS total FROM wallets WHERE shop_id=$1', [s]);
-  const [cash] = await db.query(`SELECT (SELECT opening_cash FROM shops WHERE id=$1)
-    + COALESCE((SELECT SUM(cash_delta) FROM transactions WHERE shop_id=$1 AND NOT voided),0)
-    - COALESCE((SELECT SUM(amount) FROM expenses WHERE shop_id=$1),0)
-    + COALESCE((SELECT SUM(cash_delta) FROM machine_ops WHERE shop_id=$1 AND NOT voided),0)
-    + COALESCE((SELECT SUM(cash_delta) FROM sales WHERE shop_id=$1 AND NOT voided),0)
-    + COALESCE((SELECT SUM(cash_delta) FROM stock_in WHERE shop_id=$1),0)
-    + COALESCE((SELECT COALESCE(SUM(paid),0) - COALESCE(SUM(cost) FILTER (WHERE status='delivered'),0) FROM repairs WHERE shop_id=$1),0) AS cash`, [s]);
-  const [d] = await db.query(`SELECT COALESCE(SUM(CASE kind WHEN 'debt' THEN amount ELSE -amount END),0) AS owed FROM debts WHERE shop_id=$1`, [s]);
-  const [p] = await db.query(`SELECT COALESCE(SUM(i.amount-i.paid) FILTER (WHERE i.due_date < ${TODAY}),0) AS overdue,
-    COALESCE(SUM(i.amount-i.paid),0) AS remaining FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.shop_id=$1`, [s]);
-  const [x] = await db.query(`SELECT
+  // one statement = one round trip to the database (each extra query costs ~70-150 ms to Neon)
+  const [r] = await db.query(`SELECT
+    (SELECT COUNT(*)::int FROM transactions WHERE shop_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_n,
+    (SELECT COALESCE(SUM(amount),0) FROM transactions WHERE shop_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_volume,
+    (SELECT COALESCE(SUM(commission),0) FROM transactions WHERE shop_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_commission,
+    (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM wallets WHERE shop_id=$1) AS wallets_total,
+    (SELECT opening_cash FROM shops WHERE id=$1)
+      + COALESCE((SELECT SUM(cash_delta) FROM transactions WHERE shop_id=$1 AND NOT voided),0)
+      - COALESCE((SELECT SUM(amount) FROM expenses WHERE shop_id=$1),0)
+      + COALESCE((SELECT SUM(cash_delta) FROM machine_ops WHERE shop_id=$1 AND NOT voided),0)
+      + COALESCE((SELECT SUM(cash_delta) FROM sales WHERE shop_id=$1 AND NOT voided),0)
+      + COALESCE((SELECT SUM(cash_delta) FROM stock_in WHERE shop_id=$1),0)
+      + COALESCE((SELECT COALESCE(SUM(paid),0) - COALESCE(SUM(cost) FILTER (WHERE status='delivered'),0) FROM repairs WHERE shop_id=$1),0) AS cash,
+    (SELECT COALESCE(SUM(CASE kind WHEN 'debt' THEN amount ELSE -amount END),0) FROM debts WHERE shop_id=$1) AS owed,
+    (SELECT COALESCE(SUM(i.amount-i.paid) FILTER (WHERE i.due_date < ${TODAY}),0) FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.shop_id=$1) AS overdue,
+    (SELECT COALESCE(SUM(i.amount-i.paid),0) FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.shop_id=$1) AS remaining,
     (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM machines WHERE shop_id=$1) AS machines_total,
     (SELECT COUNT(*)::int FROM shortages WHERE shop_id=$1 AND status<>'received') AS shortages_open,
     (SELECT COUNT(*)::int FROM repairs WHERE shop_id=$1 AND status<>'delivered') AS repairs_open,
     (SELECT COUNT(*)::int FROM repairs WHERE shop_id=$1 AND status='ready') AS repairs_ready,
-    (SELECT COUNT(*)::int FROM products WHERE shop_id=$1 AND active AND stock<=min_stock AND min_stock>0) AS low_stock`, [s]);
-  res.json({ extra: x, today: t, wallets_total: wb.total, cash: req.user.role === 'owner' ? cash.cash : null, debts_owed: d.owed, installments: p });
+    (SELECT COUNT(*)::int FROM products WHERE shop_id=$1 AND active AND stock<=min_stock AND min_stock>0) AS low_stock`, [req.user.shop]);
+  res.json({ extra: { machines_total: r.machines_total, shortages_open: r.shortages_open, repairs_open: r.repairs_open, repairs_ready: r.repairs_ready, low_stock: r.low_stock },
+    today: { n: r.t_n, volume: r.t_volume, commission: r.t_commission }, wallets_total: r.wallets_total, cash: req.user.role === 'owner' ? r.cash : null,
+    debts_owed: r.owed, installments: { overdue: r.overdue, remaining: r.remaining } });
 }));
 app.get('/api/report', auth, owner, h(async (req, res) => {
   const s = req.user.shop;
