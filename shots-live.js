@@ -25,6 +25,7 @@ const api = async (m, p, body, t) => (await fetch(B + '/api' + p, { method: m, h
   const shot = async (n) => { await new Promise((r) => setTimeout(r, 700)); await pg.screenshot({ path: `${out}/${n}.png` }); };
   const tab = async (k) => { await pg.evaluate((k) => document.querySelector(`.nav a[data-k="${k}"]`).click(), k); };
   await pg.goto(B); await shot('1-home');
+  await pg.click('.nav a.plus'); await new Promise(r=>setTimeout(r,900)); await pg.click('#sheet [data-t=deposit]'); await pg.type('#a','500'); await pg.type('#c','5'); await shot('3-new-tx-real-click'); await pg.click('#save'); await new Promise(r=>setTimeout(r,1200)); await shot('3b-after-save');
   await tab('wallets'); await shot('2-wallets');
   await pg.evaluate(() => document.querySelector('.nav a.plus').click()); await shot('3-new-tx');
   await pg.evaluate(() => document.getElementById('sheet').click());

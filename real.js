@@ -1,0 +1,20 @@
+const p=require('puppeteer-core');const B='https://cashdesk-75c5.onrender.com';
+const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+(async()=>{const b=await p.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox'],headless:'new'});
+const pg=await b.newPage();await pg.setViewport({width:390,height:844,deviceScaleFactor:2});
+pg.on('dialog',d=>d.accept());
+await pg.goto(B,{waitUntil:'networkidle2'});
+await pg.click('#m2');await pg.waitForSelector('#shop');
+await pg.type('#shop','محل النور للمحافظ');await pg.type('#name','محمود');await pg.type('#u','livecheck');await pg.type('#p','livecheck123');
+await pg.click('#go');await sleep(2000);
+await pg.screenshot({path:'/downloads/live-1.png'});
+// add wallet
+await pg.click('.nav a[data-k=wallets]');await sleep(1000);await pg.click('#addw');await sleep(500);
+await pg.type('#wn','فودافون كاش 1');await pg.type('#wnum','01012345678');await pg.$eval('#wb',e=>e.value='20000');await pg.click('#sv');await sleep(1500);
+await pg.click('.nav a.plus');await sleep(800);
+await pg.click('[data-t=deposit]');await pg.type('#a','500');await pg.type('#c','5');await sleep(200);
+await pg.screenshot({path:'/downloads/live-2.png'});
+await pg.click('#save');await sleep(1500);
+await pg.click('.nav a[data-k=home]');await sleep(1200);
+await pg.screenshot({path:'/downloads/live-3.png'});
+await b.close();})().catch(e=>{console.error(e.message);process.exit(1)});
