@@ -45,9 +45,9 @@ async function render() {
   if (!state.token) return authView();
   try { state.me = await api('GET', '/me'); } catch { return authView(); }
   const tabs = [['home', '🏠', 'الرئيسية'], ['wallets', '👛', 'المحافظ'], ['new', '＋', ''], ['people', '📒', 'الديون'], ['more', '☰', 'المزيد']];
-  $('#app').innerHTML = `<div id="view"></div><nav class="nav">${tabs.map(([k, i, l]) => `<a data-k="${k}" class="${state.tab === k ? 'on' : ''} ${k === 'new' ? 'plus' : ''}"><span>${i}</span>${l}</a>`).join('')}</nav>`;
+  $('#app').innerHTML = `<div id="view"></div><nav class="nav">${tabs.map(([k, i, l]) => `<a data-k="${k}" class="${(state.tab === k || (k === 'more' && !['home','wallets','people'].includes(state.tab))) ? 'on' : ''} ${k === 'new' ? 'plus' : ''}"><span>${i}</span>${l}</a>`).join('')}</nav>`;
   document.querySelectorAll('.nav a').forEach((a) => (a.onclick = () => (a.dataset.k === 'new' ? txSheet() : ((state.tab = a.dataset.k), render()))));
-  const v = { home: homeView, wallets: walletsView, people: peopleView, more: moreView }[state.tab];
+  const v = { home: homeView, wallets: walletsView, people: peopleView, more: moreView, machines: machinesView, sales: salesView, repairs: repairsView, shortages: shortagesView }[state.tab];
   await v().catch((e) => ($('#view').innerHTML = `<div class="empty">${esc(e.message)}</div>`));
 }
 
@@ -59,9 +59,11 @@ async function homeView() {
     ${d.cash != null ? `<div class="kv"><span>رصيد الدرج (كاش)</span><b>${money(d.cash)} ج</b></div>` : ''}</div>
   <div class="grid2" style="margin-bottom:14px"><div class="stat"><span>عمليات اليوم</span><b>${d.today.n}</b></div><div class="stat"><span>عمولة اليوم</span><b class="pos">${money(d.today.commission)}</b></div>
   <div class="stat"><span>ديون العملاء</span><b>${money(d.debts_owed)}</b></div><div class="stat"><span>أقساط متأخرة</span><b class="${d.installments.overdue > 0 ? 'neg' : ''}">${money(d.installments.overdue)}</b></div></div></div>
+  <div class="shortcuts">${[['machines', '🖨️', 'الماكينات', d.extra.machines_total ? money(d.extra.machines_total) + ' ج' : ''], ['sales', '🛍️', 'المبيعات', d.extra.low_stock ? d.extra.low_stock + ' ناقص' : ''], ['repairs', '🔧', 'الصيانة', d.extra.repairs_ready ? d.extra.repairs_ready + ' جاهز' : d.extra.repairs_open ? d.extra.repairs_open + ' مفتوح' : ''], ['shortages', '📋', 'النواقص', d.extra.shortages_open ? d.extra.shortages_open + ' صنف' : ''], ['sms', '💬', 'رسالة SMS', '']].map(([k, i, l, n]) => `<a data-go="${k}"><span>${i}</span><b>${l}</b><small>${n}</small></a>`).join('')}</div>
   <h2>آخر العمليات</h2><div class="list">${txList(tx) || '<div class="empty">لسه مفيش عمليات. اضغط ＋ لتسجيل أول عملية.</div>'}</div>`;
-  bindVoid();
+  bindVoid(); bindGo();
 }
+function bindGo() { document.querySelectorAll('[data-go]').forEach((a) => (a.onclick = () => (a.dataset.go === 'sms' ? smsSheet() : ((state.tab = a.dataset.go), render())))); }
 function txList(tx) {
   return tx.map((t) => `<div class="item" style="${t.voided ? 'opacity:.45' : ''}"><div class="ico">${TYPES[t.type][1]}</div><div class="t"><b>${TYPES[t.type][0]} · ${esc(t.wallet)}</b><small>${ftime(t.created_at)} · ${esc(t.by || '')}${t.customer_phone ? ' · ' + esc(t.customer_phone) : ''}${t.voided ? ' · ملغية' : ''}</small></div>
   <div style="text-align:left"><div class="amt">${money(t.amount)}</div><small class="pos">+${money(t.commission)}</small>${isOwner() && !t.voided ? `<br><a data-void="${t.id}" style="color:var(--red);font-size:12px;cursor:pointer">إلغاء</a>` : ''}</div></div>`).join('');
@@ -83,6 +85,7 @@ async function txSheet(pre = {}) {
     <div class="hint" id="sum"></div><div style="margin-top:16px;display:grid;gap:8px"><button class="btn" id="save">تسجيل العملية</button></div>`);
     document.querySelectorAll('[data-t]').forEach((b) => (b.onclick = () => { type = b.dataset.t; draw(); }));
     const upd = () => { const a = +val('a') || 0, c = +val('c') || 0; $('#sum').textContent = type === 'withdraw' ? `الكاش اللي هتدفعه للعميل: ${money(a - c)} ج (المبلغ ناقص العمولة)` : `الكاش اللي هتستلمه من العميل: ${money(a + c)} ج (المبلغ زائد العمولة)`; };
+    if (pre.amount) $('#a').value = pre.amount; if (pre.phone) $('#ph').value = pre.phone;
     $('#a').oninput = upd; $('#c').oninput = upd; upd();
     $('#save').onclick = () => send(false);
   };
@@ -183,11 +186,13 @@ async function planSheet(id) {
 async function moreView() {
   const o = isOwner();
   $('#view').innerHTML = `<div class="pad"><h2 style="margin:8px 0 12px">المزيد</h2></div><div class="list">
+ ${[['machines', '🖨️', 'ماكينات الدفع (فوري / أمان / مصاري)', 'شحن الرصيد والخدمات والعمولات'], ['sales', '🛍️', 'المنتجات والمبيعات', 'مخزون، بيع كاش وآجل'], ['repairs', '🔧', 'الصيانة', 'استلام وتسليم الأجهزة'], ['shortages', '📋', 'النواقص والطلبيات', 'اللي ناقص واللي اتطلب'], ['sms', '💬', 'قراءة رسالة SMS', 'الصق رسالة المحفظة وسجلها']].map(([k, i, t, sm]) => `<div class="item" data-go="${k}" style="cursor:pointer"><div class="ico">${i}</div><div class="t"><b>${t}</b><small>${sm}</small></div></div>`).join('')}
   <div class="item" data-m="expenses" style="cursor:pointer"><div class="ico">🧾</div><div class="t"><b>المصروفات</b><small>سجل مصروفات المحل</small></div></div>
   ${o ? `<div class="item" data-m="report" style="cursor:pointer"><div class="ico">📊</div><div class="t"><b>التقارير والأرباح</b><small>يومي وشهري</small></div></div>
   <div class="item" data-m="staff" style="cursor:pointer"><div class="ico">🧑‍💼</div><div class="t"><b>الكاشير والموظفين</b><small>إضافة وإيقاف</small></div></div>
   <div class="item" data-m="shop" style="cursor:pointer"><div class="ico">⚙️</div><div class="t"><b>إعدادات المحل</b><small>الاسم ورصيد الدرج الافتتاحي</small></div></div>` : ''}
   <div class="item" data-m="out" style="cursor:pointer"><div class="ico">🚪</div><div class="t"><b>تسجيل خروج</b></div></div></div>`;
+  bindGo();
   document.querySelectorAll('[data-m]').forEach((el) => (el.onclick = () => ({ expenses: expensesSheet, report: () => reportSheet('day'), staff: staffSheet, shop: shopSheet, out: logout }[el.dataset.m]())));
 }
 async function expensesSheet() {
@@ -201,10 +206,13 @@ async function reportSheet(range) {
   const r = await api('GET', `/report?range=${range}`);
   sheet(`<h3>تقرير ${range === 'day' ? 'اليوم' : 'الشهر'}</h3><div class="seg" style="margin:10px 0"><button data-r="day" class="${range === 'day' ? 'on' : ''}">اليوم</button><button data-r="month" class="${range === 'month' ? 'on' : ''}">الشهر</button></div>
   ${r.by_type.map((t) => `<div class="kv"><span>${TYPES[t.type][0]} (${t.n} عملية)</span><span>${money(t.volume)} · عمولة ${money(t.commission)}</span></div>`).join('') || '<div class="empty">لا عمليات</div>'}
-  <div class="kv"><span>إجمالي العمولات</span><b class="pos">${money(r.commission)}</b></div><div class="kv"><span>المصروفات</span><b class="neg">${money(r.expenses)}</b></div>
+  <div class="kv"><span>عمولات المحافظ</span><b class="pos">${money(r.wallet_commission)}</b></div>
+  <div class="kv"><span>عمولات الماكينات (${r.machine_ops} خدمة)</span><b class="pos">${money(r.machine_fees)}</b></div>
+  <div class="kv"><span>ربح المبيعات (إيراد ${money(r.sales_revenue)})</span><b class="pos">${money(r.sales_profit)}</b></div>
+  <div class="kv"><span>ربح الصيانة (${r.repairs_n} جهاز)</span><b class="pos">${money(r.repairs_profit)}</b></div><div class="kv"><span>المصروفات</span><b class="neg">${money(r.expenses)}</b></div>
   <div class="kv"><span><b>صافي الربح</b></span><b class="${r.profit >= 0 ? 'pos' : 'neg'}" style="font-size:20px">${money(r.profit)} ج</b></div>
   ${r.by_wallet.length ? '<h3 style="margin-top:16px">العمولة حسب المحفظة</h3>' + r.by_wallet.map((w) => `<div class="kv"><span>${esc(w.name)} (${w.n})</span><b>${money(w.commission)}</b></div>`).join('') : ''}
-  <div class="hint">الربح = العمولات المسجلة ناقص المصروفات. مش بيشمل أرباح البيع بالتقسيط.</div>`);
+  <div class="hint">الربح = عمولات المحافظ والماكينات + ربح المبيعات والصيانة − المصروفات. مش بيشمل أرباح البيع بالتقسيط.</div>`);
   document.querySelectorAll('[data-r]').forEach((b) => (b.onclick = () => reportSheet(b.dataset.r)));
 }
 async function staffSheet() {
@@ -221,4 +229,112 @@ function shopSheet() {
   <div class="hint">رصيد الدرج = الافتتاحي + كاش العمليات − المصروفات.</div><div style="margin-top:14px"><button class="btn" id="sv">حفظ</button></div>`);
   $('#sv').onclick = () => act(async () => { await api('PUT', '/shop', { name: val('sn'), opening_cash: val('so') }); closeSheet(); await render(); }, 'تم الحفظ');
 }
-render();
+// ---------- shared page header ----------
+const back = (title, extra = '') => `<div class="pad" style="display:flex;align-items:center;gap:10px"><a id="bk" style="cursor:pointer;font-size:22px;color:var(--mut)">›</a><h2 style="margin:8px 0 12px;flex:1">${title}</h2>${extra}</div>`;
+const bindBack = () => { const b = $('#bk'); if (b) b.onclick = () => { state.tab = 'more'; render(); }; };
+
+// ---------- machines (Fawry / Aman / Masary) ----------
+async function machinesView() {
+  const [ms, ops] = await Promise.all([api('GET', '/machines'), api('GET', '/machine-ops')]);
+  $('#view').innerHTML = `${back('ماكينات الدفع')}${isOwner() ? '<div class="fab"><button class="btn" id="addm">＋ إضافة ماكينة</button></div>' : ''}
+  <div class="list">${ms.map((m) => `<div class="card" style="${m.active ? '' : 'opacity:.55'}"><div style="display:flex;justify-content:space-between;align-items:center"><div><b>${esc(m.name)}</b><br><small style="color:var(--mut)">${esc(m.provider)} · النهاردة ${m.ops_today} خدمة · عمولة ${money(m.fee_today)}</small></div><div class="big" style="font-size:22px">${money(m.balance)}</div></div>
+  <div class="grid2" style="margin-top:12px"><button class="btn sm" data-mk="service" data-m="${m.id}">خدمة / فاتورة</button><button class="btn sec sm" data-mk="topup" data-m="${m.id}">شحن رصيد الماكينة</button></div></div>`).join('') || '<div class="empty">مفيش ماكينات. أضف ماكينة فوري أو أمان أو مصاري.</div>'}
+  ${ops.length ? '<h2 style="padding:0 16px">آخر العمليات</h2>' : ''}${ops.map((o) => `<div class="item" style="${o.voided ? 'opacity:.45' : ''}"><div class="ico">${o.kind === 'topup' ? '⬆️' : '🧾'}</div><div class="t"><b>${o.kind === 'topup' ? 'شحن' : 'خدمة'} · ${esc(o.machine)}</b><small>${ftime(o.created_at)} · ${esc(o.by || '')} ${esc(o.note || '')}${o.voided ? ' · ملغية' : ''}</small></div>
+  <div style="text-align:left"><div class="amt">${money(o.amount)}</div>${o.kind === 'service' ? `<small class="pos">+${money(o.fee)}</small>` : ''}${isOwner() && !o.voided ? `<br><a data-vo="${o.id}" style="color:var(--red);font-size:12px;cursor:pointer">إلغاء</a>` : ''}</div></div>`).join('')}</div>`;
+  bindBack();
+  if (isOwner()) $('#addm').onclick = () => {
+    sheet(`<h3>ماكينة جديدة</h3><label>الاسم</label><input id="mn" placeholder="فوري 1"><label>الشركة</label><select id="mp"><option>فوري</option><option>أمان</option><option>مصاري</option><option>أخرى</option></select><label>الرصيد الحالي</label><input id="mb" type="number" value="0"><div style="margin-top:16px"><button class="btn" id="sv">حفظ</button></div>`);
+    $('#sv').onclick = () => act(async () => { await api('POST', '/machines', { name: val('mn'), provider: val('mp'), balance: val('mb') }); closeSheet(); machinesView(); }, 'تمت الإضافة');
+  };
+  document.querySelectorAll('[data-mk]').forEach((b) => (b.onclick = () => {
+    const svc = b.dataset.mk === 'service';
+    sheet(`<h3>${svc ? 'خدمة / فاتورة' : 'شحن رصيد الماكينة'}</h3><div class="grid2"><div><label>المبلغ</label><input id="ma" type="number" inputmode="decimal"></div>${svc ? '<div><label>العمولة (من العميل)</label><input id="mf" type="number" inputmode="decimal" value="0"></div>' : ''}</div><label>ملاحظة (اختياري)</label><input id="mnote">
+    <div class="hint" id="msum"></div><div style="margin-top:16px"><button class="btn" id="sv">تسجيل</button></div>`);
+    const upd = () => { const a = +val('ma') || 0, f = svc ? +val('mf') || 0 : 0; $('#msum').textContent = svc ? `هتستلم من العميل ${money(a + f)} ج وبيتخصم ${money(a)} ج من رصيد الماكينة` : `هتدفع ${money(a)} ج كاش من الدرج ويزيد رصيد الماكينة بنفس المبلغ`; };
+    $('#ma').oninput = upd; if (svc) $('#mf').oninput = upd; upd();
+    $('#sv').onclick = () => act(async () => { await api('POST', '/machine-ops', { machine_id: +b.dataset.m, kind: b.dataset.mk, amount: val('ma'), fee: svc ? val('mf') : 0, note: val('mnote') }); closeSheet(); machinesView(); }, 'تم التسجيل');
+  }));
+  document.querySelectorAll('[data-vo]').forEach((a) => (a.onclick = () => confirm('إلغاء العملية؟') && act(async () => { await api('POST', `/machine-ops/${a.dataset.vo}/void`); machinesView(); }, 'تم الإلغاء')));
+}
+
+// ---------- products & sales ----------
+async function salesView() {
+  const [ps, ss] = await Promise.all([api('GET', '/products'), api('GET', '/sales')]);
+  $('#view').innerHTML = `${back('المنتجات والمبيعات')}<div class="fab" style="display:grid;gap:8px"><button class="btn" id="sell">＋ بيع</button>${isOwner() ? '<button class="btn sec" id="addpr">＋ منتج جديد</button>' : ''}</div>
+  <div class="list">${ps.map((p) => `<div class="item" data-pr="${p.id}" style="cursor:pointer"><div class="ico">📦</div><div class="t"><b>${esc(p.name)}</b><small>سعر ${money(p.price)} ج${isOwner() ? ' · تكلفة ' + money(p.cost) : ''}</small></div><div style="text-align:left"><div class="amt">${p.stock}</div>${p.min_stock > 0 && p.stock <= p.min_stock ? '<span class="pill red">ناقص</span>' : '<small style="color:var(--mut)">في المخزون</small>'}</div></div>`).join('') || '<div class="empty">مفيش منتجات لسه.</div>'}
+  ${ss.length ? '<h2 style="padding:0 16px">آخر المبيعات</h2>' : ''}${ss.map((x) => `<div class="item" style="${x.voided ? 'opacity:.45' : ''}"><div class="ico">${x.credit ? '📒' : '💵'}</div><div class="t"><b>${esc(x.product)} × ${x.qty}</b><small>${ftime(x.created_at)}${x.credit ? ' · آجل: ' + esc(x.customer || '') : ''}${x.voided ? ' · ملغي' : ''}</small></div><div style="text-align:left"><div class="amt">${money(x.total)}</div>${isOwner() && !x.voided ? `<a data-vs="${x.id}" style="color:var(--red);font-size:12px;cursor:pointer">إلغاء</a>` : ''}</div></div>`).join('')}</div>`;
+  bindBack();
+  $('#sell').onclick = async () => {
+    const cs = await api('GET', '/customers'); const av = ps.filter((p) => p.stock > 0);
+    if (!av.length) return toast('مفيش منتجات متاحة للبيع', true);
+    sheet(`<h3>بيع</h3><label>المنتج</label><select id="sp">${av.map((p) => `<option value="${p.id}">${esc(p.name)} · ${money(p.price)} ج (${p.stock})</option>`).join('')}</select>
+    <div class="grid2"><div><label>الكمية</label><input id="sq" type="number" value="1" min="1"></div><div><label>السعر${isOwner() ? '' : ' (ثابت)'}</label><input id="su2" type="number" ${isOwner() ? '' : 'disabled'}></div></div>
+    <label>طريقة الدفع</label><select id="sc"><option value="cash">كاش</option><option value="credit">آجل (على العميل)</option></select><div id="scw" hidden><label>العميل</label><select id="sk">${cs.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+    <div class="hint" id="ssum"></div><div style="margin-top:16px"><button class="btn" id="sv">تسجيل البيع</button></div>`);
+    const upd = () => { const p = av.find((x) => x.id == val('sp')); const u = +val('su2') || p.price; $('#ssum').textContent = `الإجمالي: ${money(u * (+val('sq') || 0))} ج`; $('#scw').hidden = val('sc') !== 'credit'; };
+    ['sp', 'sq', 'su2', 'sc'].forEach((i) => ($('#' + i).oninput = upd)); $('#sc').onchange = upd; $('#sp').onchange = upd; upd();
+    $('#sv').onclick = () => act(async () => { await api('POST', '/sales', { product_id: +val('sp'), qty: val('sq'), unit_price: val('su2') || undefined, credit: val('sc') === 'credit', customer_id: val('sc') === 'credit' ? +val('sk') : undefined }); closeSheet(); salesView(); }, 'تم البيع');
+  };
+  if (isOwner()) $('#addpr').onclick = () => {
+    sheet(`<h3>منتج جديد</h3><label>الاسم</label><input id="pn"><div class="grid2"><div><label>سعر البيع</label><input id="pp2" type="number"></div><div><label>سعر الشراء</label><input id="pc2" type="number" value="0"></div><div><label>المخزون الحالي</label><input id="ps2" type="number" value="0"></div><div><label>حد الطلب</label><input id="pm2" type="number" value="0"></div></div><div style="margin-top:16px"><button class="btn" id="sv">حفظ</button></div>`);
+    $('#sv').onclick = () => act(async () => { await api('POST', '/products', { name: val('pn'), price: val('pp2'), cost: val('pc2'), stock: val('ps2'), min_stock: val('pm2') }); closeSheet(); salesView(); }, 'تمت الإضافة');
+  };
+  document.querySelectorAll('[data-pr]').forEach((el) => (el.onclick = () => {
+    const p = ps.find((x) => x.id == el.dataset.pr);
+    sheet(`<h3>${esc(p.name)}</h3><div class="kv"><span>المخزون</span><b>${p.stock}</b></div><h3 style="margin-top:14px">توريد بضاعة</h3><div class="grid2"><div><label>الكمية</label><input id="rq" type="number" value="1"></div><div><label>سعر الشراء للقطعة</label><input id="rc" type="number" value="${p.cost}"></div></div>
+    <label>اتدفع كاش من الدرج؟</label><select id="rp"><option value="1">أيوه</option><option value="0">لا</option></select><div style="margin-top:14px"><button class="btn" id="sv">إضافة للمخزون</button></div>
+    ${isOwner() ? '<div style="margin-top:10px"><button class="btn sec" id="ed">تعديل السعر</button></div>' : ''}`);
+    $('#sv').onclick = () => act(async () => { await api('POST', `/products/${p.id}/restock`, { qty: val('rq'), unit_cost: val('rc'), paid_cash: val('rp') === '1' }); closeSheet(); salesView(); }, 'تم التوريد');
+    if (isOwner()) $('#ed').onclick = () => { const v = prompt('سعر البيع الجديد', p.price); if (v) act(async () => { await api('PUT', `/products/${p.id}`, { price: v }); closeSheet(); salesView(); }, 'تم'); };
+  }));
+  document.querySelectorAll('[data-vs]').forEach((a) => (a.onclick = () => confirm('إلغاء البيع ورجوع المخزون؟') && act(async () => { await api('POST', `/sales/${a.dataset.vs}/void`); salesView(); }, 'تم الإلغاء')));
+}
+
+// ---------- repairs ----------
+const RS = { received: ['استلمناه', 'gray'], repairing: ['بيتصلح', ''], ready: ['جاهز', ''], delivered: ['اتسلم', 'gray'] };
+const RNEXT = { received: ['repairing', 'بدأت الصيانة'], repairing: ['ready', 'جاهز للتسليم'], ready: ['delivered', 'تسليم وتحصيل'] };
+async function repairsView() {
+  const rs = await api('GET', '/repairs');
+  $('#view').innerHTML = `${back('الصيانة')}<div class="fab"><button class="btn" id="addr">＋ جهاز جديد</button></div><div class="list">${rs.map((r) => `<div class="item" data-r="${r.id}" style="cursor:pointer"><div class="ico">🔧</div><div class="t"><b>${esc(r.device)}</b><small>${esc(r.customer_name || '')} ${esc(r.issue || '')}</small></div><div style="text-align:left"><span class="pill ${RS[r.status][1]}">${RS[r.status][0]}</span><br><small>${r.price > 0 ? money(r.price) + ' ج' : 'السعر؟'}</small></div></div>`).join('') || '<div class="empty">مفيش أجهزة في الصيانة.</div>'}</div>`;
+  bindBack();
+  $('#addr').onclick = () => {
+    sheet(`<h3>استلام جهاز</h3><label>الجهاز</label><input id="rd" placeholder="سامسونج A12"><div class="grid2"><div><label>اسم العميل</label><input id="rn"></div><div><label>الموبايل</label><input id="rph" inputmode="tel"></div></div><label>العطل</label><input id="ri"><div class="grid2"><div><label>السعر المتفق عليه</label><input id="rpr" type="number"></div><div><label>عربون</label><input id="rdp" type="number" value="0"></div></div><div style="margin-top:16px"><button class="btn" id="sv">تسجيل</button></div>`);
+    $('#sv').onclick = () => act(async () => { await api('POST', '/repairs', { device: val('rd'), customer_name: val('rn'), phone: val('rph'), issue: val('ri'), price: val('rpr') || 0, deposit: val('rdp') || 0 }); closeSheet(); repairsView(); }, 'تم تسجيل الجهاز');
+  };
+  document.querySelectorAll('[data-r]').forEach((el) => (el.onclick = () => {
+    const r = rs.find((x) => x.id == el.dataset.r), nx = RNEXT[r.status];
+    sheet(`<h3>${esc(r.device)}</h3><div class="kv"><span>العميل</span><b>${esc(r.customer_name || '-')} ${esc(r.phone || '')}</b></div><div class="kv"><span>العطل</span><span>${esc(r.issue || '-')}</span></div><div class="kv"><span>اتدفع (عربون)</span><b>${money(r.paid)} ج</b></div>
+    ${r.status !== 'delivered' ? `<div class="grid2"><div><label>السعر</label><input id="xp" type="number" value="${r.price}"></div><div><label>تكلفة القطع</label><input id="xc" type="number" value="${r.cost}"></div></div><div style="margin-top:14px"><button class="btn" id="nx">${nx[1]}</button></div>` : '<div class="hint">تم التسليم</div>'}`);
+    if (nx && r.status !== 'delivered') $('#nx').onclick = () => { if (nx[0] === 'delivered' && !confirm(`تسليم الجهاز وتحصيل ${money(Math.max(0, (+val('xp') || 0) - r.paid))} ج؟`)) return; act(async () => { await api('PUT', `/repairs/${r.id}`, { status: nx[0], price: val('xp'), cost: val('xc') }); closeSheet(); repairsView(); }, 'تم'); };
+  }));
+}
+
+// ---------- shortages & orders ----------
+const SS = { needed: ['ناقص', 'red'], ordered: ['اتطلب', ''], received: ['وصل', 'gray'] };
+async function shortagesView() {
+  const xs = await api('GET', '/shortages');
+  $('#view').innerHTML = `${back('النواقص والطلبيات')}<div class="fab"><button class="btn" id="adds">＋ صنف ناقص</button></div><div class="list">${xs.map((x) => `<div class="item" style="${x.status === 'received' ? 'opacity:.5' : ''}"><div class="ico">📋</div><div class="t"><b>${esc(x.item)} × ${x.qty}</b><small>${esc(x.supplier || '')} ${esc(x.note || '')}</small></div><div style="text-align:left"><span class="pill ${SS[x.status][1]}">${SS[x.status][0]}</span><br>${x.status !== 'received' ? `<a data-sn="${x.id}" data-st="${x.status === 'needed' ? 'ordered' : 'received'}" style="color:var(--blue);font-size:12px;cursor:pointer">${x.status === 'needed' ? 'اتطلب' : 'وصل'}</a> · ` : ''}<a data-sd="${x.id}" style="color:var(--red);font-size:12px;cursor:pointer">حذف</a></div></div>`).join('') || '<div class="empty">مفيش نواقص. تمام!</div>'}</div>`;
+  bindBack();
+  $('#adds').onclick = () => {
+    sheet(`<h3>صنف ناقص</h3><label>الصنف</label><input id="si"><div class="grid2"><div><label>الكمية</label><input id="sqn" type="number" value="1"></div><div><label>المورد</label><input id="ssu"></div></div><label>ملاحظة</label><input id="sno"><div style="margin-top:16px"><button class="btn" id="sv">إضافة</button></div>`);
+    $('#sv').onclick = () => act(async () => { await api('POST', '/shortages', { item: val('si'), qty: val('sqn'), supplier: val('ssu'), note: val('sno') }); closeSheet(); shortagesView(); }, 'تمت الإضافة');
+  };
+  document.querySelectorAll('[data-sn]').forEach((a) => (a.onclick = () => act(async () => { await api('PUT', `/shortages/${a.dataset.sn}`, { status: a.dataset.st }); shortagesView(); })));
+  document.querySelectorAll('[data-sd]').forEach((a) => (a.onclick = () => act(async () => { await api('DELETE', `/shortages/${a.dataset.sd}`); shortagesView(); })));
+}
+
+// ---------- SMS reader (paste / share) ----------
+function smsSheet(text = '') {
+  sheet(`<h3>قراءة رسالة SMS</h3><div class="hint">المتصفح مبيقدرش يقرا رسائل الموبايل تلقائيا. انسخ رسالة المحفظة والصقها هنا، أو من الرسائل اختار «مشاركة» ← دفتر الكاش، وهنقرا المبلغ والرقم ونجهز العملية.</div>
+  <label>نص الرسالة</label><textarea id="smst" rows="5">${esc(text)}</textarea><div class="grid2" style="margin-top:10px"><button class="btn sec" id="pst">لصق من الحافظة</button><button class="btn" id="rd">قراءة</button></div><div id="smsr"></div>`);
+  $('#pst').onclick = async () => { try { $('#smst').value = await navigator.clipboard.readText(); read(); } catch { toast('اسمح بالوصول للحافظة أو الصق يدويا', true); } };
+  const read = () => {
+    const r = parseSms(val('smst'));
+    if (!r.ok) { $('#smsr').innerHTML = `<div class="hint neg">${esc(r.error)}</div>`; return; }
+    $('#smsr').innerHTML = `<div class="card" style="margin-top:12px"><div class="kv"><span>النوع</span><b>${r.sure ? TYPES[r.type][0] : 'غير واضح (اختار بنفسك)'}</b></div><div class="kv"><span>المبلغ</span><b>${money(r.amount)} ج</b></div>${r.phone ? `<div class="kv"><span>الرقم</span><b>${esc(r.phone)}</b></div>` : ''}${r.balance != null ? `<div class="kv"><span>الرصيد بعد العملية</span><b>${money(r.balance)} ج</b></div>` : ''}<div style="margin-top:12px"><button class="btn" id="mk">تجهيز العملية</button></div></div>`;
+    $('#mk').onclick = () => txSheet({ type: r.type, amount: r.amount, phone: r.phone });
+  };
+  $('#rd').onclick = read; if (text) read();
+}
+
+render().then(() => { const t = new URLSearchParams(location.search).get('text'); if (t && state.token) { history.replaceState(null, '', '/'); smsSheet(t); } });

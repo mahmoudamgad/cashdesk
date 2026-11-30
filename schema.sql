@@ -34,3 +34,34 @@ CREATE TABLE IF NOT EXISTS plans (
 CREATE TABLE IF NOT EXISTS plan_items (
   id SERIAL PRIMARY KEY, plan_id INT NOT NULL REFERENCES plans(id), due_date DATE NOT NULL,
   amount NUMERIC(14,2) NOT NULL, paid NUMERIC(14,2) NOT NULL DEFAULT 0, paid_at TIMESTAMPTZ);
+;
+CREATE TABLE IF NOT EXISTS machines (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops(id), name TEXT NOT NULL, provider TEXT NOT NULL,
+  balance NUMERIC(14,2) NOT NULL DEFAULT 0, active BOOLEAN NOT NULL DEFAULT true, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS machine_ops (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops(id), machine_id INT NOT NULL REFERENCES machines(id),
+  kind TEXT NOT NULL CHECK (kind IN ('topup','service')), amount NUMERIC(14,2) NOT NULL, fee NUMERIC(14,2) NOT NULL DEFAULT 0,
+  cash_delta NUMERIC(14,2) NOT NULL, machine_delta NUMERIC(14,2) NOT NULL, note TEXT, user_id INT REFERENCES users(id),
+  voided BOOLEAN NOT NULL DEFAULT false, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS shortages (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops(id), item TEXT NOT NULL, qty INT NOT NULL DEFAULT 1,
+  supplier TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'needed' CHECK (status IN ('needed','ordered','received')),
+  user_id INT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS repairs (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops(id), device TEXT NOT NULL, customer_name TEXT, phone TEXT,
+  issue TEXT, price NUMERIC(14,2) NOT NULL DEFAULT 0, cost NUMERIC(14,2) NOT NULL DEFAULT 0, paid NUMERIC(14,2) NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'received' CHECK (status IN ('received','repairing','ready','delivered')),
+  user_id INT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT now(), delivered_at TIMESTAMPTZ);
+CREATE TABLE IF NOT EXISTS products (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops(id), name TEXT NOT NULL, price NUMERIC(14,2) NOT NULL,
+  cost NUMERIC(14,2) NOT NULL DEFAULT 0, stock INT NOT NULL DEFAULT 0, min_stock INT NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT true, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS sales (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops(id), product_id INT NOT NULL REFERENCES products(id),
+  qty INT NOT NULL, unit_price NUMERIC(14,2) NOT NULL, unit_cost NUMERIC(14,2) NOT NULL, total NUMERIC(14,2) NOT NULL,
+  customer_id INT REFERENCES customers(id), credit BOOLEAN NOT NULL DEFAULT false, cash_delta NUMERIC(14,2) NOT NULL,
+  user_id INT REFERENCES users(id), voided BOOLEAN NOT NULL DEFAULT false, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS stock_in (
+  id SERIAL PRIMARY KEY, shop_id INT NOT NULL REFERENCES shops(id), product_id INT NOT NULL REFERENCES products(id),
+  qty INT NOT NULL, unit_cost NUMERIC(14,2) NOT NULL, cash_delta NUMERIC(14,2) NOT NULL, user_id INT REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now())

@@ -303,11 +303,21 @@ app.get('/api/dashboard', auth, h(async (req, res) => {
   const [wb] = await db.query('SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) AS total FROM wallets WHERE shop_id=$1', [s]);
   const [cash] = await db.query(`SELECT (SELECT opening_cash FROM shops WHERE id=$1)
     + COALESCE((SELECT SUM(cash_delta) FROM transactions WHERE shop_id=$1 AND NOT voided),0)
-    - COALESCE((SELECT SUM(amount) FROM expenses WHERE shop_id=$1),0) AS cash`, [s]);
+    - COALESCE((SELECT SUM(amount) FROM expenses WHERE shop_id=$1),0)
+    + COALESCE((SELECT SUM(cash_delta) FROM machine_ops WHERE shop_id=$1 AND NOT voided),0)
+    + COALESCE((SELECT SUM(cash_delta) FROM sales WHERE shop_id=$1 AND NOT voided),0)
+    + COALESCE((SELECT SUM(cash_delta) FROM stock_in WHERE shop_id=$1),0)
+    + COALESCE((SELECT SUM(paid) - SUM(cost) FILTER (WHERE status='delivered') FROM repairs WHERE shop_id=$1),0) AS cash`, [s]);
   const [d] = await db.query(`SELECT COALESCE(SUM(CASE kind WHEN 'debt' THEN amount ELSE -amount END),0) AS owed FROM debts WHERE shop_id=$1`, [s]);
   const [p] = await db.query(`SELECT COALESCE(SUM(i.amount-i.paid) FILTER (WHERE i.due_date < ${TODAY}),0) AS overdue,
     COALESCE(SUM(i.amount-i.paid),0) AS remaining FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.shop_id=$1`, [s]);
-  res.json({ today: t, wallets_total: wb.total, cash: req.user.role === 'owner' ? cash.cash : null, debts_owed: d.owed, installments: p });
+  const [x] = await db.query(`SELECT
+    (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM machines WHERE shop_id=$1) AS machines_total,
+    (SELECT COUNT(*)::int FROM shortages WHERE shop_id=$1 AND status<>'received') AS shortages_open,
+    (SELECT COUNT(*)::int FROM repairs WHERE shop_id=$1 AND status<>'delivered') AS repairs_open,
+    (SELECT COUNT(*)::int FROM repairs WHERE shop_id=$1 AND status='ready') AS repairs_ready,
+    (SELECT COUNT(*)::int FROM products WHERE shop_id=$1 AND active AND stock<=min_stock AND min_stock>0) AS low_stock`, [s]);
+  res.json({ extra: x, today: t, wallets_total: wb.total, cash: req.user.role === 'owner' ? cash.cash : null, debts_owed: d.owed, installments: p });
 }));
 app.get('/api/report', auth, owner, h(async (req, res) => {
   const s = req.user.shop;
@@ -321,10 +331,18 @@ app.get('/api/report', auth, owner, h(async (req, res) => {
   const [ex] = await db.query(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE shop_id=$1 AND ${cond}`, params);
   const byWallet = await db.query(`SELECT w.name, COUNT(t.id)::int AS n, COALESCE(SUM(t.commission),0) AS commission
     FROM transactions t JOIN wallets w ON w.id=t.wallet_id WHERE t.shop_id=$1 AND NOT t.voided AND ${cond.replace(/created_at/g, 't.created_at')} GROUP BY w.name ORDER BY commission DESC`, params);
-  const commission = byType.reduce((a, r) => a + r.commission, 0);
-  res.json({ range, by_type: byType, by_wallet: byWallet, commission, expenses: ex.total, profit: Math.round((commission - ex.total) * 100) / 100 });
+  const walletCommission = byType.reduce((a, r) => a + r.commission, 0);
+  const [mc] = await db.query(`SELECT COALESCE(SUM(fee),0) AS v, COUNT(*)::int AS n FROM machine_ops WHERE shop_id=$1 AND NOT voided AND kind='service' AND ${cond}`, params);
+  const [sp] = await db.query(`SELECT COALESCE(SUM((unit_price-unit_cost)*qty),0) AS v, COALESCE(SUM(total),0) AS revenue FROM sales WHERE shop_id=$1 AND NOT voided AND ${cond}`, params);
+  const rc = cond.replace(/created_at/g, 'delivered_at');
+  const [rp] = await db.query(`SELECT COALESCE(SUM(price-cost),0) AS v, COUNT(*)::int AS n FROM repairs WHERE shop_id=$1 AND status='delivered' AND ${rc}`, params);
+  const R = (n) => Math.round(n * 100) / 100;
+  const commission = R(walletCommission + mc.v);
+  const profit = R(walletCommission + mc.v + sp.v + rp.v - ex.total);
+  res.json({ range, by_type: byType, by_wallet: byWallet, commission, wallet_commission: R(walletCommission), machine_fees: mc.v, machine_ops: mc.n, sales_profit: R(sp.v), sales_revenue: sp.revenue, repairs_profit: R(rp.v), repairs_n: rp.n, expenses: ex.total, profit });
 }));
 
+require('./extra')(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TODAY });
 app.get('/healthz', (req, res) => res.json({ ok: true }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'غير موجود' }));
 app.use((err, req, res, next) => {

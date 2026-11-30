@@ -1,0 +1,11 @@
+const assert = require('assert'); const { parseSms } = require('./public/sms.js');
+let r = parseSms('تم استلام مبلغ 1,500.00 جنيه من 01012345678 بنجاح. رصيدك الحالي 4,200.50 جنيه');
+assert.deepEqual([r.ok, r.type, r.amount, r.phone, r.balance, r.direction], [true, 'withdraw', 1500, '01012345678', 4200.5, 'in']);
+r = parseSms('تم تحويل مبلغ ٢٥٠٫٥٠ جنيه الى 01123456789. رصيدك الحالي ١٢٠٠ جنيه');
+assert.deepEqual([r.type, r.amount, r.phone, r.balance, r.direction], ['deposit', 250.5, '01123456789', 1200, 'out']);
+r = parseSms('You have received EGP 300.00 from 01234567890. Your balance is EGP 900.00');
+assert.deepEqual([r.type, r.amount, r.phone, r.balance], ['withdraw', 300, '01234567890', 900]);
+r = parseSms('You have sent EGP 75 to +201512345678. Balance: 100.25 EGP');
+assert.deepEqual([r.type, r.amount, r.phone, r.balance], ['deposit', 75, '01512345678', 100.25]);
+assert.equal(parseSms('hello').ok, false); assert.equal(parseSms('').ok, false);
+console.log('SMS OK');
