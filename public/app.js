@@ -425,7 +425,7 @@ const AUD = { wallet_adjust: 'جرد رصيد محفظة', wallet_edit: 'تعد�
 async function statusSheet() {
   const s = await api('GET', '/status');
   const up = s.uptime_s < 3600 ? Math.round(s.uptime_s / 60) + ' دقيقة' : Math.round(s.uptime_s / 3600) + ' ساعة';
-  sheet(`<h3>حالة النظام</h3><div class="${s.db_ok ? 'okbox' : 'warnbox'}">${s.db_ok ? 'قاعدة البيانات شغالة' : 'قاعدة البيانات مش بترد!'} (${s.db_ms} ms)</div>
+  sheet(`<h3>حالة النظام</h3><div class="${s.db_ok ? 'okbox' : 'warnbox'}">${s.db_ok ? 'قاعدة البيانات شغالة' : 'قاعدة البيانات مش بترد!'} (<span dir="ltr">${s.db_ms} ms</span>)</div>
   <div class="kv"><span>الإصدار</span><b dir="ltr">${esc(s.version)} · ${esc(s.commit)}</b></div>
   <div class="kv"><span>شغال من</span><b>${up}</b></div>
   <div class="kv"><span>حجم البيانات</span><b>${s.db_size_mb == null ? '؟' : s.db_size_mb + ' من ' + s.db_free_limit_mb + ' MB'}</b></div>

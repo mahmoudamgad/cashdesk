@@ -1,0 +1,11 @@
+const p=require('puppeteer-core');const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+(async()=>{const b=await p.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox'],headless:'new'});
+const pg=await b.newPage();await pg.setViewport({width:390,height:844});
+await pg.goto('https://cashdesk-75c5.onrender.com',{waitUntil:'networkidle2'});
+await pg.type('#u','prodcheck');await pg.type('#p','Zx93kqPmL42vt');await pg.click('#go');await pg.waitForSelector('.nav a');await sleep(1500);
+await pg.click('.nav a[data-k=more]');await sleep(1500);
+await pg.evaluate(()=>document.querySelector('[data-m=account]').click());await sleep(500);
+await pg.type('#po','Zx93kqPmL42vt');await pg.type('#pn','Qw71!rtYu88nb');
+console.log(await pg.evaluate(()=>[val('po'),val('pn')]));
+await pg.evaluate(()=>document.querySelector('#sv').click());await sleep(2500);console.log(await pg.$eval('#toast',e=>e.textContent));
+await b.close();})();
