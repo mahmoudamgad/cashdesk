@@ -54,3 +54,4 @@ input:focus,select:focus{border-color:var(--g2);background:#fff}
 .kv{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px dashed var(--line)}.kv:last-child{border:0}
 .fab{margin:0 16px 12px}
 @media (min-width:700px){body{background:#e7efeb}#app{background:var(--bg);box-shadow:0 0 60px rgba(0,0,0,.08)}}
+[hidden]{display:none!important}
