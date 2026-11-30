@@ -37,7 +37,7 @@ function authView(mode = 'login') {
     const r = await api('POST', mode === 'login' ? '/login' : '/signup', body);
     state.token = r.token; localStorage.setItem('cd_token', r.token); state.tab = 'home'; await render();
   });
-  $('#go').onclick = go; $('#p').onkeydown = (e) => e.key === 'Enter' && go();
+  $('#go').onclick = go; $('#p').onkeydown = (e) => { if (e.key === 'Enter') go(); };
 }
 
 // ---------- shell ----------

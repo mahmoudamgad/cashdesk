@@ -6,7 +6,7 @@ pg.on('dialog',d=>d.accept());
 await pg.goto(B,{waitUntil:'networkidle2'});
 await pg.click('#m2');await pg.waitForSelector('#shop');
 await pg.type('#shop','محل النور للمحافظ');await pg.type('#name','محمود');await pg.type('#u','livecheck');await pg.type('#p','livecheck123');
-await pg.click('#go');await sleep(2000);
+await pg.focus('#p');await pg.keyboard.type('livecheck123');console.log('pw len',await pg.$eval('#p',e=>e.value.length));await pg.click('#go');await pg.waitForSelector('.nav',{timeout:15000});await sleep(1500);
 await pg.screenshot({path:'/downloads/live-1.png'});
 // add wallet
 await pg.click('.nav a[data-k=wallets]');await sleep(1000);await pg.click('#addw');await sleep(500);
