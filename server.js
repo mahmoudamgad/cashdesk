@@ -307,7 +307,7 @@ app.get('/api/dashboard', auth, h(async (req, res) => {
     + COALESCE((SELECT SUM(cash_delta) FROM machine_ops WHERE shop_id=$1 AND NOT voided),0)
     + COALESCE((SELECT SUM(cash_delta) FROM sales WHERE shop_id=$1 AND NOT voided),0)
     + COALESCE((SELECT SUM(cash_delta) FROM stock_in WHERE shop_id=$1),0)
-    + COALESCE((SELECT SUM(paid) - SUM(cost) FILTER (WHERE status='delivered') FROM repairs WHERE shop_id=$1),0) AS cash`, [s]);
+    + COALESCE((SELECT COALESCE(SUM(paid),0) - COALESCE(SUM(cost) FILTER (WHERE status='delivered'),0) FROM repairs WHERE shop_id=$1),0) AS cash`, [s]);
   const [d] = await db.query(`SELECT COALESCE(SUM(CASE kind WHEN 'debt' THEN amount ELSE -amount END),0) AS owed FROM debts WHERE shop_id=$1`, [s]);
   const [p] = await db.query(`SELECT COALESCE(SUM(i.amount-i.paid) FILTER (WHERE i.due_date < ${TODAY}),0) AS overdue,
     COALESCE(SUM(i.amount-i.paid),0) AS remaining FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.shop_id=$1`, [s]);

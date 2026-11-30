@@ -78,6 +78,7 @@ const api = async (m, p, body, t = tok) => {
   r = await api('POST', '/api/repairs', { device: 'سامسونج A12', customer_name: 'علي', phone: '0100', issue: 'شاشة', price: 800, deposit: 200 }); const rp = r.j.id;
   r = await api('PUT', `/api/repairs/${rp}`, { status: 'delivered', cost: 300 }); assert.equal(r.s, 200);
   r = await api('PUT', `/api/repairs/${rp}`, { status: 'ready' }); assert.equal(r.s, 400);
+  { const c1 = (await api('GET', '/api/dashboard')).j.cash; await api('POST', '/api/repairs', { device: 'x', price: 100, deposit: 40 }); assert.equal((await api('GET', '/api/dashboard')).j.cash, c1 + 40); }
   r = await api('POST', '/api/products', { name: 'كفر', price: 50, cost: 30, stock: 10, min_stock: 3 }); const pr = r.j.id; assert(pr);
   r = await api('POST', '/api/sales', { product_id: pr, qty: 12 }); assert.equal(r.s, 409);
   r = await api('POST', '/api/sales', { product_id: pr, qty: 8 }); assert.equal(r.s, 200); assert.equal(r.j.total, 400); const sl = r.j.id;
