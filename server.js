@@ -76,7 +76,7 @@ setInterval(() => { const now = Date.now(); for (const [k, a] of buckets) if (!a
 const tooMany = (res) => res.status(429).json({ error: 'محاولات كتير، جرب بعد شوية' });
 const limiter = (req, res, next) => (hit('login:' + req.ip, 30, 15 * 60e3) ? next() : tooMany(res));
 const signupLimiter = (req, res, next) => (hit("signup:" + req.ip, 10, 3600e3) ? next() : tooMany(res));
-app.use('/api', (req, res, next) => (hit('api:' + req.ip, 900, 60e3) ? next() : tooMany(res)));
+app.use('/api', (req, res, next) => (hit('api:' + req.ip, +process.env.RATE_API_PER_MIN || 900, 60e3) ? next() : tooMany(res)));
 const sign = (u) => jwt.sign({ id: u.id, shop: u.shop_id, role: u.role, name: u.name, pv: u.pw_ver || 0 }, SECRET, { expiresIn: '12h', algorithm: 'HS256' });
 const DUMMY = bcrypt.hashSync('not-a-real-password', 10);
 const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (Buffer.byteLength(pw) > 72) throw bad('كلمة السر طويلة جدا (أقصى 72 بايت، حوالي 36 حرف عربي)'); };
@@ -442,16 +442,19 @@ app.get('/api/report', auth, owner, h(async (req, res) => {
   const dayCond = date ? `${DAY} = $2::date` : `${DAY} = ${TODAY}`;
   const cond = range === 'month' ? MONTH : dayCond;
   const params = date && range === 'day' ? [s, date] : [s];
-  const byType = await db.query(`SELECT type, COUNT(*)::int AS n, COALESCE(SUM(amount),0) AS volume, COALESCE(SUM(commission),0) AS commission
-    FROM transactions WHERE shop_id=$1 AND NOT voided AND ${cond} GROUP BY type ORDER BY type`, params);
-  const [ex] = await db.query(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE shop_id=$1 AND ${cond}`, params);
-  const byWallet = await db.query(`SELECT w.name, COUNT(t.id)::int AS n, COALESCE(SUM(t.commission),0) AS commission
-    FROM transactions t JOIN wallets w ON w.id=t.wallet_id WHERE t.shop_id=$1 AND NOT t.voided AND ${cond.replace(/created_at/g, 't.created_at')} GROUP BY w.name ORDER BY commission DESC`, params);
-  const walletCommission = byType.reduce((a, r) => a + r.commission, 0);
-  const [mc] = await db.query(`SELECT COALESCE(SUM(fee),0) AS v, COUNT(*)::int AS n FROM machine_ops WHERE shop_id=$1 AND NOT voided AND kind='service' AND ${cond}`, params);
-  const [sp] = await db.query(`SELECT COALESCE(SUM((unit_price-unit_cost)*qty),0) AS v, COALESCE(SUM(total),0) AS revenue FROM sales WHERE shop_id=$1 AND NOT voided AND ${cond}`, params);
   const rc = cond.replace(/created_at/g, 'delivered_at');
-  const [rp] = await db.query(`SELECT COALESCE(SUM(price-cost),0) AS v, COUNT(*)::int AS n FROM repairs WHERE shop_id=$1 AND status='delivered' AND ${rc}`, params);
+  // independent reads run in parallel on the pool (one round trip of latency instead of six)
+  const [byType, [ex], byWallet, [mc], [sp], [rp]] = await Promise.all([
+    db.query(`SELECT type, COUNT(*)::int AS n, COALESCE(SUM(amount),0) AS volume, COALESCE(SUM(commission),0) AS commission
+      FROM transactions WHERE shop_id=$1 AND NOT voided AND ${cond} GROUP BY type ORDER BY type`, params),
+    db.query(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE shop_id=$1 AND ${cond}`, params),
+    db.query(`SELECT w.name, COUNT(t.id)::int AS n, COALESCE(SUM(t.commission),0) AS commission
+      FROM transactions t JOIN wallets w ON w.id=t.wallet_id WHERE t.shop_id=$1 AND NOT t.voided AND ${cond.replace(/created_at/g, 't.created_at')} GROUP BY w.name ORDER BY commission DESC`, params),
+    db.query(`SELECT COALESCE(SUM(fee),0) AS v, COUNT(*)::int AS n FROM machine_ops WHERE shop_id=$1 AND NOT voided AND kind='service' AND ${cond}`, params),
+    db.query(`SELECT COALESCE(SUM((unit_price-unit_cost)*qty),0) AS v, COALESCE(SUM(total),0) AS revenue FROM sales WHERE shop_id=$1 AND NOT voided AND ${cond}`, params),
+    db.query(`SELECT COALESCE(SUM(price-cost),0) AS v, COUNT(*)::int AS n FROM repairs WHERE shop_id=$1 AND status='delivered' AND ${rc}`, params),
+  ]);
+  const walletCommission = byType.reduce((a, r) => a + r.commission, 0);
   const R = (n) => Math.round(n * 100) / 100;
   const commission = R(walletCommission + mc.v);
   const profit = R(walletCommission + mc.v + sp.v + rp.v - ex.total);

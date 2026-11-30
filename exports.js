@@ -47,7 +47,7 @@ module.exports = function mount(app, { db, auth, owner, h, audit }) {
   app.get('/api/export/:table.csv', auth, owner, h(async (req, res) => {
     const t = T[req.params.table];
     if (!t) return res.status(404).json({ error: 'غير موجود' });
-    const rows = await db.query(t[0], [req.user.shop]);
+    const rows = await db.query(t[0] + ' LIMIT 100000', [req.user.shop]); // cap keeps memory bounded on the free 512MB instance
     const cols = rows.length ? Object.keys(rows[0]) : [];
     audit(req, 'export_csv', { table: req.params.table });
     res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${req.params.table}.csv"` });

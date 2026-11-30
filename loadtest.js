@@ -17,7 +17,7 @@ const stats = {}; const rec = (k, r) => { (stats[k] ||= { ms: [], err: 0, codes:
     SELECT $1, $2, 'withdraw', 100, 1, -99, 100, now() - (g || ' minutes')::interval FROM generate_series(1,$3) g`, [shop, w[0], SEED]);
   await db.query(`INSERT INTO customers(shop_id,name) SELECT $1, 'c' || g FROM generate_series(1,500) g`, [shop]);
   await db.query(`INSERT INTO debts(shop_id,customer_id,kind,amount) SELECT $1, c.id, 'debt', 50 FROM customers c, generate_series(1,10) WHERE c.shop_id=$1`, [shop]);
-  const end = Date.now() + SECS * 1000; let n = 0;
+  const rss0 = process.memoryUsage().rss; const end = Date.now() + SECS * 1000; let n = 0;
   const vu = async (i) => {
     while (Date.now() < end) {
       const pick = Math.random();
@@ -33,5 +33,6 @@ const stats = {}; const rec = (k, r) => { (stats[k] ||= { ms: [], err: 0, codes:
   for (const [k, s] of Object.entries(stats)) console.log(k.padEnd(14), 'n=' + String(s.ms.length).padEnd(5), 'p50=' + q(s.ms, .5).toFixed(0).padEnd(5), 'p95=' + q(s.ms, .95).toFixed(0).padEnd(5), 'max=' + Math.max(...s.ms).toFixed(0).padEnd(6), '5xx=' + s.err, JSON.stringify(s.codes));
   const bal = await db.query(`SELECT w.balance, (SELECT COALESCE(SUM(wallet_delta),0) FROM transactions WHERE wallet_id=w.id AND NOT voided) AS s FROM wallets w WHERE shop_id=$1 ORDER BY id`, [shop]);
   console.log('balance check (wallet.balance - 1e7 == sum of NEW deltas):', bal.map((b) => b.balance - 1e7).join(','), 'seed delta wallet0:', SEED * 100);
+  console.log('rss MB start/end:', (rss0 / 1048576).toFixed(0), (process.memoryUsage().rss / 1048576).toFixed(0), '(includes the test client)');
   srv.close(); process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
