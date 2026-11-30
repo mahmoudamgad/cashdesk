@@ -5,7 +5,7 @@ if (url) {
   const { Pool, types } = require('pg');
   types.setTypeParser(1700, parseFloat);
   types.setTypeParser(20, (v) => parseInt(v, 10));
-  const pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false }, max: 5 });
+  const pool = new Pool({ connectionString: url.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, ''), ssl: { rejectUnauthorized: false }, max: 5 });
   impl = {
     query: (s, p) => pool.query(s, p).then((r) => r.rows),
     tx: async (fn) => {
