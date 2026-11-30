@@ -1,4 +1,4 @@
-:root{--g1:#0b6b4f;--g2:#12a37a;--bg:#f2f6f4;--card:#fff;--ink:#14231d;--mut:#6b7c74;--line:#e3ebe7;--red:#d64550;--amb:#e0922b;--blue:#2f6fe4;--r:20px}
+:root{--g1:#0b6b4f;--g2:#12a37a;--bg:#f2f6f4;--card:#fff;--ink:#14231d;--mut:#566860;--line:#e3ebe7;--red:#d64550;--amb:#e0922b;--blue:#2f6fe4;--r:20px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font-family:'Tajawal',system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;font-size:16px}
 button,input,select{font:inherit;color:inherit}
@@ -63,3 +63,14 @@ textarea{width:100%;font:inherit;padding:12px;border:1.5px solid #e1e8e4;border-
 .wake{position:fixed;top:0;left:0;right:0;z-index:50;background:#e0922b;color:#fff;text-align:center;padding:10px 14px;font-size:13px;font-weight:700}
 body.busy .btn{opacity:.6;pointer-events:none}
 .neg{color:var(--red)}
+
+/* accessibility: 44px tap targets, visible keyboard focus, readable inputs, reduced motion */
+button,.btn,.seg button,.nav a,.shortcuts a,.types button,select{min-height:44px}
+.btn.sm{min-height:44px;padding:10px 16px}
+input,select,textarea{min-height:48px;font-size:16px}
+.nav a{min-height:52px}
+:focus-visible{outline:3px solid #1b6ef3;outline-offset:2px;border-radius:10px}
+.item[role=button],a[role=button]{cursor:pointer}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.warnbox{background:#fff1dc;color:#7a4a00;border-radius:14px;padding:12px 14px;margin:10px 0;font-size:14px;font-weight:500}
+.okbox{background:#e6f5ef;color:var(--g1);border-radius:14px;padding:12px 14px;margin:10px 0;font-size:14px}
