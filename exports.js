@@ -10,17 +10,26 @@ module.exports = function mount(app, { db, auth, owner, h, audit }) {
     wallets: ['SELECT id, name, provider, number, balance, daily_limit, monthly_limit, active FROM wallets WHERE shop_id=$1 ORDER BY id'],
     products: ['SELECT id, name, price, cost, stock, min_stock, active FROM products WHERE shop_id=$1 ORDER BY id'],
   };
+  // Full backup = raw rows with original ids, so a restore can rebuild every link. Password hashes are never exported.
+  const R = (t, cols) => [`SELECT ${cols} FROM ${t} WHERE shop_id=$1 ORDER BY id`];
   const FULL = {
-    shop: ['SELECT id, name, opening_cash, created_at FROM shops WHERE id=$1'],
-    users: ['SELECT id, name, username, role, active, created_at FROM users WHERE shop_id=$1 ORDER BY id'],
-    ...Object.fromEntries(['wallets', 'transactions', 'debts', 'expenses', 'machine_ops', 'repairs', 'sales', 'products'].map((k) => [k, T[k]])),
-    customers: ['SELECT id, name, phone, created_at FROM customers WHERE shop_id=$1 ORDER BY id'],
-    plans: ['SELECT id, customer_id, item, total, down_payment, months, created_at FROM plans WHERE shop_id=$1 ORDER BY id'],
+    shop: ['SELECT name, opening_cash FROM shops WHERE id=$1'],
+    users: ['SELECT id, name, username, role, active FROM users WHERE shop_id=$1 ORDER BY id'],
+    wallets: R('wallets', 'id,name,provider,number,balance,daily_limit,monthly_limit,active,created_at'),
+    customers: R('customers', 'id,name,phone,created_at'),
+    machines: R('machines', 'id,name,provider,balance,active,created_at'),
+    products: R('products', 'id,name,price,cost,stock,min_stock,active,created_at'),
+    transactions: R('transactions', 'id,wallet_id,type,amount,commission,cash_delta,wallet_delta,customer_phone,note,voided,created_at'),
+    debts: R('debts', 'id,customer_id,kind,amount,note,created_at'),
+    expenses: R('expenses', 'id,title,category,amount,created_at'),
+    machine_ops: R('machine_ops', 'id,machine_id,kind,amount,fee,cash_delta,machine_delta,note,voided,created_at'),
+    repairs: R('repairs', 'id,device,customer_name,phone,issue,price,cost,paid,status,created_at,delivered_at'),
+    sales: R('sales', 'id,product_id,qty,unit_price,unit_cost,total,customer_id,credit,cash_delta,voided,created_at'),
+    stock_in: R('stock_in', 'id,product_id,qty,unit_cost,cash_delta,created_at'),
+    plans: R('plans', 'id,customer_id,item,total,down_payment,months,created_at'),
     plan_items: ['SELECT i.id, i.plan_id, i.due_date, i.amount, i.paid, i.paid_at FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.shop_id=$1 ORDER BY i.id'],
-    machines: ['SELECT id, name, provider, balance, active, created_at FROM machines WHERE shop_id=$1 ORDER BY id'],
-    shortages: ['SELECT id, item, qty, supplier, note, status, created_at FROM shortages WHERE shop_id=$1 ORDER BY id'],
-    stock_in: ['SELECT id, product_id, qty, unit_cost, cash_delta, created_at FROM stock_in WHERE shop_id=$1 ORDER BY id'],
-    audit_log: ['SELECT id, user_id, action, detail, created_at FROM audit_log WHERE shop_id=$1 ORDER BY id'],
+    shortages: R('shortages', 'id,item,qty,supplier,note,status,created_at,updated_at'),
+    audit_log: R('audit_log', 'id,user_id,action,detail,created_at'),
   };
   const cell = (v) => {
     if (v == null) return '';
@@ -29,8 +38,8 @@ module.exports = function mount(app, { db, auth, owner, h, audit }) {
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   app.get('/api/export/full.json', auth, owner, h(async (req, res) => {
-    const out = { exported_at: new Date().toISOString(), app: 'cashdesk', version: 1 };
-    for (const [k, [sql]] of Object.entries(FULL)) out[k] = await db.query(sql, [req.user.shop]);
+    const out = { exported_at: new Date().toISOString(), app: 'cashdesk', version: 2 };
+    for (const [k, [sql]] of Object.entries(FULL)) { const rows = await db.query(sql, [req.user.shop]); out[k] = k === 'shop' ? rows[0] : rows; }
     audit(req, 'export_json', null);
     res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="cashdesk-backup.json"' });
     res.send(JSON.stringify(out, null, 1));

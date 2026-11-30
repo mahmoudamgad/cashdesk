@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js && node test2.js && node test-sms.js"
+    "test": "node test.js && node test2.js && node test3.js && node test-sms.js"
   },
   "author": "",
   "license": "UNLICENSED",

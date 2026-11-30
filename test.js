@@ -100,7 +100,7 @@ const api = async (m, p, body, t = tok) => {
   r = await api('POST', '/api/sales', { product_id: pr, qty: 1 }); assert.equal(r.s, 200);
   tok = ownerTok;
   // isolation: other shop
-  r = await api('POST', '/api/signup', { shop: 'تاني', name: 'س', username: 'owner2', password: 'secret456' }); tok = r.j.token;
+  await require('./testutil').mkOwner('تاني', 'س', 'owner2', 'secret456'); r = await api('POST', '/api/login', { username: 'owner2', password: 'secret456' }); tok = r.j.token;
   r = await api('GET', '/api/wallets'); assert.equal(r.j.length, 0);
   r = await api('POST', '/api/machine-ops', { machine_id: m, kind: 'topup', amount: 5 }); assert.equal(r.s, 400);
   r = await api('POST', `/api/products/${pr}/restock`, { qty: 1 }); assert.equal(r.s, 404);

@@ -21,7 +21,8 @@ const call = async (m, p, body, t, extra = {}) => {
   r = await call('POST', '/api/signup', '{bad json'); assert.equal(r.s, 400);
   // two shops
   r = await call('POST', '/api/signup', { shop: 'A', name: 'مالك أ', username: 'ownera', password: 'passwordA1' }); const A = r.j.token;
-  r = await call('POST', '/api/signup', { shop: 'B', name: 'مالك ب', username: 'ownerb', password: 'passwordB1' }); const Bt = r.j.token;
+  r = await call('POST', '/api/signup', { shop: 'B', name: 'x', username: 'ownerb0', password: 'passwordB1' }); assert.equal(r.s, 403); // signup closed after first owner
+  await require('./testutil').mkOwner('B', 'مالك ب', 'ownerb', 'passwordB1'); r = await call('POST', '/api/login', { username: 'ownerb', password: 'passwordB1' }); const Bt = r.j.token;
   const ids = {};
   ids.w = (await call('POST', '/api/wallets', { name: 'w', provider: 'p', balance: 1000, daily_limit: 5000, monthly_limit: 9000 }, A)).j.id;
   ids.tx = (await call('POST', '/api/transactions', { wallet_id: ids.w, type: 'withdraw', amount: 100, commission: 1 }, A)).j.id;

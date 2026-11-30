@@ -8,6 +8,16 @@ const db = require('./db');
 const SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) throw new Error('JWT_SECRET required');
 const TZ = 'Africa/Cairo';
+const VERSION = require('./package.json').version;
+const COMMIT = (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || 'dev';
+const STARTED = Date.now();
+// structured logs: one JSON line each. Never bodies, tokens, passwords or query strings.
+const recentErrors = []; let errorCount = 0;
+const log = (level, event, f = {}) => {
+  const line = JSON.stringify({ t: new Date().toISOString(), level, event, ...f });
+  (level === 'error' ? console.error : console.log)(line);
+  if (level === 'error') { errorCount++; recentErrors.push({ t: new Date().toISOString(), event, code: f.code || null, msg: String(f.msg || '').slice(0, 160) }); if (recentErrors.length > 20) recentErrors.shift(); }
+};
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -25,10 +35,11 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
   if (req.path === '/healthz') return next();
   const t = Date.now();
-  res.on('finish', () => { if (req.path.startsWith('/api')) console.log(`${req.method} ${req.path.replace(/\d+/g, ':id')} ${res.statusCode} ${Date.now() - t}ms`); });
+  res.on('finish', () => { if (req.path.startsWith('/api')) log(res.statusCode >= 500 ? 'error' : 'info', 'req', { m: req.method, p: req.path.replace(/\d+/g, ':id'), s: res.statusCode, ms: Date.now() - t }); });
   next();
 });
-app.use(express.json({ limit: '100kb' }));
+const bigJson = express.json({ limit: '8mb' }), smallJson = express.json({ limit: '100kb' });
+app.use((req, res, next) => (req.path === '/api/restore' ? bigJson : smallJson)(req, res, next));
 app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res, p) => { if (p.endsWith('sw.js')) res.set('Cache-Control', 'no-cache'); } }));
 
 class HttpError extends Error { constructor(s, m, code) { super(m); this.status = s; this.code = code; } }
@@ -66,19 +77,19 @@ const tooMany = (res) => res.status(429).json({ error: 'محاولات كتير�
 const limiter = (req, res, next) => (hit('login:' + req.ip, 30, 15 * 60e3) ? next() : tooMany(res));
 const signupLimiter = (req, res, next) => (hit("signup:" + req.ip, 10, 3600e3) ? next() : tooMany(res));
 app.use('/api', (req, res, next) => (hit('api:' + req.ip, 900, 60e3) ? next() : tooMany(res)));
-const sign = (u) => jwt.sign({ id: u.id, shop: u.shop_id, role: u.role, name: u.name, pv: u.pw_ver || 0 }, SECRET, { expiresIn: '12h' });
+const sign = (u) => jwt.sign({ id: u.id, shop: u.shop_id, role: u.role, name: u.name, pv: u.pw_ver || 0 }, SECRET, { expiresIn: '12h', algorithm: 'HS256' });
 const DUMMY = bcrypt.hashSync('not-a-real-password', 10);
 const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (pw.length > 72) throw bad('كلمة السر طويلة جدا'); };
 const auth = h(async (req, res, next) => {
   const t = (req.headers.authorization || '').replace('Bearer ', '');
-  try { req.user = jwt.verify(t, SECRET); } catch { throw new HttpError(401, 'سجل دخول من جديد'); }
+  try { req.user = jwt.verify(t, SECRET, { algorithms: ['HS256'] }); } catch { throw new HttpError(401, 'سجل دخول من جديد'); }
   const u = await db.query('SELECT active, role, pw_ver FROM users WHERE id=$1', [req.user.id]);
   if (!u.length || !u[0].active || (u[0].pw_ver || 0) !== (req.user.pv || 0)) throw new HttpError(401, 'سجل دخول من جديد');
   req.user.role = u[0].role;
   // Idempotency: a repeated POST with the same Idempotency-Key replays the first answer instead of running twice.
   const key = req.method === 'POST' ? String(req.headers['idempotency-key'] || '').slice(0, 80) : '';
   if (key) {
-    const k = req.user.id + ':' + key;
+    const k = req.user.id + ':' + req.path.replace(/\d+/g, ':id') + ':' + key;
     const ins = await db.query('INSERT INTO idem_keys(k) VALUES($1) ON CONFLICT DO NOTHING RETURNING k', [k]);
     if (!ins.length) {
       const row = (await db.query('SELECT status, body FROM idem_keys WHERE k=$1', [k]))[0];
@@ -88,23 +99,36 @@ const auth = h(async (req, res, next) => {
     const orig = res.json.bind(res);
     res.json = (b) => {
       const p = res.statusCode < 400 ? db.query('UPDATE idem_keys SET status=$2, body=$3 WHERE k=$1', [k, res.statusCode, JSON.stringify(b)]) : db.query('DELETE FROM idem_keys WHERE k=$1', [k]);
-      p.catch((e) => console.error('idem', e.message));
+      p.catch((e) => log('error', 'idem', { msg: e.message }));
       return orig(b);
     };
   }
   next();
 });
-const audit = (req, action, detail) => db.query('INSERT INTO audit_log(shop_id,user_id,action,detail) VALUES($1,$2,$3,$4)', [req.user.shop, req.user.id, action, detail ? JSON.stringify(detail).slice(0, 500) : null]).catch((e) => console.error('audit', e.message));
+const audit = (req, action, detail) => db.query('INSERT INTO audit_log(shop_id,user_id,action,detail) VALUES($1,$2,$3,$4)', [req.user.shop, req.user.id, action, detail ? JSON.stringify(detail).slice(0, 500) : null]).catch((e) => log('error', 'audit', { msg: e.message }));
 const owner = (req, res, next) => (req.user.role === 'owner' ? next() : next(new HttpError(403, 'الصلاحية للمالك فقط')));
 
+// Signup is a one-time setup: allowed only while no user exists, and (when SETUP_CODE is set) only with that code.
+// In production without SETUP_CODE, signup stays closed so nobody can claim an empty server.
+const SETUP_CODE = process.env.SETUP_CODE || '';
+const setupOpen = async () => !(await db.query('SELECT 1 FROM users LIMIT 1')).length;
+const safeEq = (a, b) => { const A = Buffer.from(String(a)), B = Buffer.from(String(b)); return A.length === B.length && require('crypto').timingSafeEqual(A, B); };
+app.get('/api/setup-status', h(async (req, res) => {
+  const open = await setupOpen();
+  res.json({ open: open && (!!SETUP_CODE || process.env.NODE_ENV !== 'production'), needs_code: !!SETUP_CODE, configured: !!SETUP_CODE || process.env.NODE_ENV !== 'production' });
+}));
 app.post('/api/signup', signupLimiter, h(async (req, res) => {
+  if (!(await setupOpen())) throw new HttpError(403, 'التسجيل مقفول. اطلب من المالك يضيفك كموظف');
+  if (process.env.NODE_ENV === 'production' && !SETUP_CODE) throw new HttpError(403, 'السيرفر لسه متظبطش (SETUP_CODE)');
+  if (SETUP_CODE && !safeEq(String(req.body.setup_code || '').slice(0, 200), SETUP_CODE)) { hit('setupfail:' + req.ip, 1e9, 3600e3); throw new HttpError(403, 'كود التفعيل غلط'); }
   const shop = str(req.body.shop, 'اسم المحل'), name = str(req.body.name, 'الاسم');
   const username = str(req.body.username, 'اسم المستخدم', 40).toLowerCase();
   const pw = String(req.body.password || ''); pwOk(pw);
   if (!/^[a-z0-9_.]+$/.test(username)) throw bad('اسم المستخدم حروف إنجليزي وأرقام فقط');
   const hash = await bcrypt.hash(pw, 10);
   const u = await db.tx(async (q) => {
-    if ((await q('SELECT 1 FROM users WHERE username=$1', [username])).length) throw bad('اسم المستخدم مستخدم قبل كده');
+    await q('SELECT pg_advisory_xact_lock(727002)');
+    if ((await q('SELECT 1 FROM users LIMIT 1')).length) throw new HttpError(403, 'التسجيل مقفول');
     const s = (await q('INSERT INTO shops(name) VALUES($1) RETURNING id', [shop]))[0];
     return (await q(`INSERT INTO users(shop_id,name,username,pass_hash,role) VALUES($1,$2,$3,$4,'owner') RETURNING *`, [s.id, name, username, hash]))[0];
   });
@@ -159,6 +183,7 @@ app.put('/api/users/:id', auth, owner, h(async (req, res) => {
   res.json({ ok: true });
 }));
 app.post('/api/me/password', auth, h(async (req, res) => {
+  if (!hit('pw:' + req.user.id, 10, 15 * 60e3)) return tooMany(res);
   const u = (await db.query('SELECT * FROM users WHERE id=$1', [req.user.id]))[0];
   if (!(await bcrypt.compare(String(req.body.old || '').slice(0, 200), u.pass_hash))) throw new HttpError(403, 'كلمة السر الحالية غلط');
   const pw = String(req.body.password || ''); pwOk(pw);
@@ -199,6 +224,7 @@ app.post('/api/wallets/:id/adjust', auth, owner, h(async (req, res) => {
   // owner corrects a wallet balance to the real figure (stock-take); logged as a note-less correction on the wallet only
   const bal = num(req.body.balance, 'الرصيد', { allowZero: true });
   const old = (await db.query('SELECT balance FROM wallets WHERE id=$1 AND shop_id=$2', [+req.params.id, req.user.shop]))[0];
+  if (!old) throw new HttpError(404, 'المحفظة مش موجودة');
   const r = await db.query('UPDATE wallets SET balance=$1 WHERE id=$2 AND shop_id=$3 RETURNING id', [bal, +req.params.id, req.user.shop]);
   if (!r.length) throw new HttpError(404, 'المحفظة مش موجودة');
   audit(req, 'wallet_adjust', { id: +req.params.id, from: old.balance, to: bal });
@@ -413,17 +439,29 @@ app.get('/api/report', auth, owner, h(async (req, res) => {
 
 require('./extra')(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TODAY, cents, audit });
 require('./exports')(app, { db, auth, owner, h, audit });
+require('./restore')(app, { db, auth, owner, h, audit, bad, HttpError, hit, tooMany, bcrypt });
 app.get('/api/audit', auth, owner, h(async (req, res) => {
   res.json(await db.query(`SELECT a.id, a.action, a.detail, a.created_at, u.name AS by FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.shop_id=$1 ORDER BY a.id DESC LIMIT 100`, [req.user.shop]));
 }));
-app.get('/healthz', async (req, res) => {
-  try { await db.query('SELECT 1'); res.json({ ok: true }); } catch (e) { console.error('health', e.message); res.status(503).json({ ok: false }); }
+// /healthz = liveness only (no DB call), so Render's frequent checks never wake Neon or burn its free compute hours.
+// /readyz = checks the database (use it by hand or from an uptime monitor).
+app.get('/healthz', (req, res) => res.json({ ok: true, version: VERSION }));
+app.get('/readyz', async (req, res) => {
+  try { await db.query('SELECT 1'); res.json({ ok: true, db: true }); } catch (e) { log('error', 'ready', { msg: e.message }); res.status(503).json({ ok: false, db: false }); }
 });
+app.get('/api/status', auth, owner, h(async (req, res) => {
+  const t = Date.now(); let dbOk = true, size = null;
+  try { await db.query('SELECT 1'); } catch { dbOk = false; }
+  const ms = Date.now() - t;
+  try { size = (await db.query('SELECT pg_database_size(current_database())::float8 AS s'))[0].s; } catch {}
+  res.json({ version: VERSION, commit: COMMIT, node: process.version, uptime_s: Math.round((Date.now() - STARTED) / 1000), db_ok: dbOk, db_ms: ms, db_size_mb: size == null ? null : Math.round(size / 1048576 * 10) / 10, db_free_limit_mb: 512, errors_since_start: errorCount, recent_errors: recentErrors.slice(-10).reverse() });
+}));
 app.use('/api', (req, res) => res.status(404).json({ error: 'غير موجود' }));
 app.use((err, req, res, next) => {
   if (err.status && err.status < 500) return res.status(err.status).json({ error: err.type === 'entity.parse.failed' ? 'بيانات غلط' : err.message, code: err.code });
+  if (err.code === '23505') return res.status(409).json({ error: 'البيانات دي موجودة قبل كده' });
   if (['22003', '22P02', '23514'].includes(err.code)) return res.status(400).json({ error: 'قيمة غير صحيحة' });
-  console.error('server error:', err.code || '', err.message, String(err.stack || '').split('\n')[1] || '');
+  log('error', 'server_error', { code: err.code || '', msg: err.message, at: String(err.stack || '').split('\n')[1] || '' });
   res.status(500).json({ error: 'حصل خطأ في السيرفر' });
 });
 
@@ -438,12 +476,12 @@ async function migrate() {
 async function start() {
   await migrate();
   const port = process.env.PORT || 3000;
-  const srv = app.listen(port, () => console.log('cashdesk on', port));
+  const srv = app.listen(port, () => log('info', 'listening', { port, version: VERSION, commit: COMMIT }));
   srv.keepAliveTimeout = 65000;
   return srv;
 }
 if (require.main === module) {
-  process.on('unhandledRejection', (e) => console.error('unhandledRejection', e && e.message));
-  start().then((srv) => process.on('SIGTERM', () => { console.log('shutting down'); srv.close(() => db.close().then(() => process.exit(0))); setTimeout(() => process.exit(0), 8000).unref(); }))
-    .catch((e) => { console.error('startup failed:', e.message); process.exit(1); });
+  process.on('unhandledRejection', (e) => log('error', 'unhandledRejection', { msg: e && e.message }));
+  start().then((srv) => process.on('SIGTERM', () => { log('info', 'shutdown'); srv.close(() => db.close().then(() => process.exit(0))); setTimeout(() => process.exit(0), 8000).unref(); }))
+    .catch((e) => { log('error', 'startup_failed', { msg: e.message }); process.exit(1); });
 } else module.exports = { app, start };
