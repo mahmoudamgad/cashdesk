@@ -1,11 +1,11 @@
 {
   "name": "cashdesk",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "\u062f\u0641\u062a\u0631 \u0627\u0644\u0643\u0627\u0634 - wallet shop manager",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js && node test2.js && node test3.js && node test4.js && node test-sms.js"
+    "test": "node test.js && node test2.js && node test3.js && node test4.js && node test5.js && node test-sms.js"
   },
   "author": "",
   "license": "UNLICENSED",

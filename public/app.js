@@ -74,7 +74,7 @@ async function authView(mode) {
   <div style="margin-top:20px"><button class="btn" id="go">${mode === 'login' ? 'دخول' : 'إنشاء المحل'}</button></div></main>`;
   if (st.open) { $('#m1').onclick = () => authView('login'); $('#m2').onclick = () => authView('signup'); }
   const go = () => act(async () => {
-    const body = { username: val('u'), password: val('p') };
+    const body = { username: val('u').trim().toLowerCase(), password: val('p') };
     if (mode === 'signup') { body.shop = val('shop'); body.name = val('name'); if (document.getElementById('sc')) body.setup_code = val('sc'); }
     const r = await api('POST', mode === 'login' ? '/login' : '/signup', body);
     state.token = r.token; localStorage.setItem('cd_token', r.token); state.tab = 'home'; await render();

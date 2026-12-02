@@ -147,12 +147,17 @@ app.post('/api/signup', signupLimiter, h(async (req, res) => {
   res.json({ token: sign(u), user: { name: u.name, role: u.role } });
 }));
 app.post('/api/login', limiter, h(async (req, res) => {
-  const uname = String(req.body.username || '').toLowerCase().trim().slice(0, 40);
+  const uname = String(req.body.username || '').replace(/[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g, '').toLowerCase().slice(0, 40);
   const recent = (k) => (buckets.get(k) || []).filter((t) => Date.now() - t < 15 * 60e3).length;
   // 8 failures from one IP on one name, or 40 from anywhere: so a stranger can't lock the real owner out by guessing
   if (recent('fail:' + uname + ':' + req.ip) >= 8 || recent('fail:' + uname) >= 40) return tooMany(res);
   const u = (await db.query('SELECT * FROM users WHERE username=$1', [uname]))[0];
-  const ok = (await bcrypt.compare(String(req.body.password || '').slice(0, 200), u ? u.pass_hash : DUMMY)) && u && u.active;
+  // Copy/paste from a link or chat often adds a trailing space/newline or invisible direction marks. Try the password as typed,
+  // then once more with those stripped (generated passwords never contain them).
+  const raw = String(req.body.password || '').slice(0, 200), clean = raw.replace(/[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g, '');
+  let ok = await bcrypt.compare(raw, u ? u.pass_hash : DUMMY);
+  if (!ok && clean !== raw && clean) ok = await bcrypt.compare(clean, u ? u.pass_hash : DUMMY);
+  ok = ok && u && u.active;
   if (!ok) { hit('fail:' + uname, 1e9, 15 * 60e3); hit('fail:' + uname + ':' + req.ip, 1e9, 15 * 60e3); throw new HttpError(401, 'بيانات الدخول غلط'); }
   buckets.delete('fail:' + uname + ':' + req.ip);
   res.json({ token: sign(u), user: { name: u.name, role: u.role } });
