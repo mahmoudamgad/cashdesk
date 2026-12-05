@@ -98,3 +98,8 @@ CREATE INDEX IF NOT EXISTS customers_shop ON customers(tenant_id);
 CREATE INDEX IF NOT EXISTS wallets_shop ON wallets(tenant_id);
 ALTER TABLE wallets ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS wallets_user ON wallets(tenant_id, user_id);
+CREATE TABLE IF NOT EXISTS device_tokens (
+  id SERIAL PRIMARY KEY, tenant_id INT NOT NULL REFERENCES tenants(id), user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT NOT NULL UNIQUE, platform TEXT NOT NULL DEFAULT 'android', app_version TEXT, device TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS device_tokens_user ON device_tokens(tenant_id, user_id);

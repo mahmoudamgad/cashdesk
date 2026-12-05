@@ -39,7 +39,8 @@ const get = async (p, t) => {
 
   const cols = await db.query(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema='public' AND column_name IN ('shop_id','tenant_id') ORDER BY table_name`);
   assert.equal(cols.filter((c) => c.column_name === 'shop_id').length, 0, 'no shop_id column left anywhere');
-  assert.equal(cols.filter((c) => c.column_name === 'tenant_id').length, 15, 'every table moved to tenant_id, got ' + cols.filter((c) => c.column_name === 'tenant_id').length);
+  // 15 tables came from the old schema plus device_tokens, which this build creates already scoped to a tenant
+  assert.equal(cols.filter((c) => c.column_name === 'tenant_id').length, 16, 'every table moved to tenant_id, got ' + cols.filter((c) => c.column_name === 'tenant_id').length);
   const t = (await db.query('SELECT * FROM tenants'))[0];
   assert.equal(t.name, 'محل قديم'); assert.equal(Number(t.opening_cash), 1500);
   assert.equal(t.status, 'active'); assert.equal(t.subscription_end, null, 'an old shop keeps working with no end date');

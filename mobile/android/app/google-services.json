@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "575907857846",
+    "project_id": "upclicks-cashdesk",
+    "storage_bucket": "upclicks-cashdesk.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:575907857846:android:891e2f141fd5fcd2eb2d17",
+        "android_client_info": {
+          "package_name": "com.upclicks.cashdesk"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyADFCN_ztiFF0kuGuwfKGatM9npzdF-oXg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

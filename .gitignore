@@ -12,3 +12,4 @@ mobile/android/keystore.properties
 *.jks
 *.apk
 .DS_Store
+*.p12

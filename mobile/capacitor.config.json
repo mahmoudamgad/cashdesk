@@ -1,7 +1,16 @@
 {
-  "appId": "com.mahmoudamgad.cashdesk",
+  "appId": "com.upclicks.cashdesk",
   "appName": "دفتر الكاش",
   "webDir": "www",
-  "server": { "url": "https://cashdesk-75c5.onrender.com", "cleartext": false, "allowNavigation": ["cashdesk-75c5.onrender.com"] },
-  "android": { "allowMixedContent": false, "backgroundColor": "#f4f7f5" }
+  "server": {
+    "url": "https://cash.173.249.40.135.sslip.io",
+    "cleartext": false,
+    "allowNavigation": [
+      "cash.173.249.40.135.sslip.io"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#f4f7f5"
+  }
 }

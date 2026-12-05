@@ -11,11 +11,13 @@
 #   SETUP_CODE    required  same value as on Render (signup is closed once a user exists; this is the backup lock).
 #   NODE_ENV      required  production
 #   PORT          required  3000 (the Domains tab container port must match)
+#   FIREBASE_SERVICE_ACCOUNT_JSON  optional  the Firebase service account key for push, the whole JSON on one line.
+#                                             Unset is fine: the app boots and push is off (one push_off log line).
 #
 # DOMAINS tab: one host, service `cashdesk`, path /, container port = PORT (3000), HTTPS on, Let's Encrypt.
 #   The one host serves the UI, the API and /admin. Then REDEPLOY so Traefik labels are injected.
 #
-# CHECK  https://<host>/healthz -> {"ok":true,"version":"1.1.1"} ; https://<host>/readyz -> {"ok":true,"db":true}
+# CHECK  https://<host>/healthz -> {"ok":true,"version":"1.3.0"} ; https://<host>/readyz -> {"ok":true,"db":true}
 #        (readyz is for a one-off manual check: it queries Neon, so it is not used as the container healthcheck.)
 #
 # The container needs outbound HTTPS to Neon, fonts.googleapis.com and fonts.gstatic.com.
@@ -38,6 +40,8 @@ services:
       SETUP_CODE: ${SETUP_CODE:?SETUP_CODE is required (same value as on Render)}
       NODE_ENV: ${NODE_ENV:?NODE_ENV is required (production)}
       PORT: ${PORT:?PORT is required (3000; the Dokploy domain's container port must match)}
+      # optional: push stays off, and the app still boots, when this is empty
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${FIREBASE_SERVICE_ACCOUNT_JSON:-}
     # Liveness only: /healthz makes no database call, so it never wakes Neon.
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${PORT}/healthz >/dev/null || exit 1"]

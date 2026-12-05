@@ -4,6 +4,7 @@
 // and reset a tenant owner's password. Nothing else - no reading or editing of tenant data.
 module.exports = function mount(app, { db, h, bad, str, num, HttpError, bcrypt, jwt, SECRET, log, hit, buckets, limiter, TZ, userCache }) {
   const crypto = require('crypto');
+  const push = require('./push');
   const SETUP = process.env.SETUP_CODE || '';
   const DUMMY = bcrypt.hashSync('not-a-real-admin-password', 10);
   const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (Buffer.byteLength(pw) > 72) throw bad('كلمة السر طويلة جدا'); };
@@ -147,6 +148,34 @@ module.exports = function mount(app, { db, h, bad, str, num, HttpError, bcrypt, 
     dropTenant(+req.params.id);
     alog(req, 'owner_password', +req.params.id, { username: o.username });
     res.json({ username: o.username, password });
+  }));
+
+  // Notifications: how many phones a send would reach, so the composer can show it before anything goes out.
+  app.get('/api/admin/push/audience', adminAuth, h(async (req, res) => {
+    const id = +req.query.tenant_id || 0;
+    const r = (await db.query(`SELECT COUNT(*)::int AS devices, COUNT(DISTINCT tenant_id)::int AS shops FROM device_tokens
+      WHERE ($1::int = 0 OR tenant_id = $1::int)`, [id]))[0];
+    push.init(log);
+    res.json({ devices: r.devices, shops: r.shops, push: push.status() });
+  }));
+
+  // Send one notification to every phone of every shop (tenant_id 0 / omitted) or of one shop, or to a single
+  // device by token. Nothing is sent when FCM is not configured: the answer says which variable is missing.
+  app.post('/api/admin/push/send', adminAuth, h(async (req, res) => {
+    const b = req.body || {};
+    const title = str(b.title, 'العنوان', 80);
+    const text = str(b.body, 'النص', 500);
+    push.init(log);
+    if (!push.on()) throw new HttpError(403, 'الإشعارات مش متظبطة على السيرفر: ' + push.status().reason, 'push_off');
+    if (!hit('push:' + req.admin.id, 30, 3600e3)) throw new HttpError(429, 'محاولات كتير. استنى شوية وجرب تاني');
+    const tenantId = +b.tenant_id || 0;
+    const rows = b.token
+      ? await db.query('SELECT token FROM device_tokens WHERE token=$1', [String(b.token)])
+      : await db.query('SELECT token FROM device_tokens WHERE ($1::int = 0 OR tenant_id = $1::int)', [tenantId]);
+    if (!rows.length) throw new HttpError(404, 'مفيش أجهزة مسجلة للهدف ده');
+    const out = await push.sendTo(db, rows.map((r) => r.token), { title, body: text, data: { type: 'admin' } }, log);
+    alog(req, 'push_send', tenantId || null, { devices: rows.length, sent: out.sent, failed: out.failed });
+    res.json({ ...out, devices: rows.length, title, body: text });
   }));
 
   app.get('/api/admin/me', adminAuth, h(async (req, res) => res.json({ admin: req.admin })));
