@@ -17,7 +17,7 @@
 # DOMAINS tab: one host, service `cashdesk`, path /, container port = PORT (3000), HTTPS on, Let's Encrypt.
 #   The one host serves the UI, the API and /admin. Then REDEPLOY so Traefik labels are injected.
 #
-# CHECK  https://<host>/healthz -> {"ok":true,"version":"1.3.0"} ; https://<host>/readyz -> {"ok":true,"db":true}
+# CHECK  https://<host>/healthz -> {"ok":true,"version":"1.4.6"} ; https://<host>/readyz -> {"ok":true,"db":true}
 #        (readyz is for a one-off manual check: it queries Neon, so it is not used as the container healthcheck.)
 #
 # The container needs outbound HTTPS to Neon, fonts.googleapis.com and fonts.gstatic.com.
