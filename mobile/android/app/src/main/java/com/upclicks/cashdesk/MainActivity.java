@@ -1,4 +1,4 @@
-package com.mahmoudamgad.cashdesk;
+package com.upclicks.cashdesk;
 
 import com.getcapacitor.BridgeActivity;
 
