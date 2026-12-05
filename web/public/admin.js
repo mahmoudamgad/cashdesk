@@ -28,7 +28,7 @@ async function act(fn, okMsg) {
 }
 function show(which) {
   ['boot', 'login', 'recover', 'panel'].forEach((k) => { $('#' + k).hidden = k !== which; });
-  if (which !== 'panel') { closeSheet('#newbox'); closeSheet('#chpwbox'); closeSheet('#credsbox'); closeMenu(); }
+  if (which !== 'panel') { closeSheet('#newbox'); closeSheet('#chpwbox'); closeSheet('#credsbox'); closeSheet('#notifybox'); closeMenu(); }
 }
 
 /* ---- account menu (avatar in the app bar) ---- */
@@ -256,6 +256,53 @@ $('#tgo').onclick = () => act(async () => {
   closeSheet('#newbox');
   await load();
   creds(body.name, r.username, r.password);
+});
+
+/* ---- notifications (super admin) ---- */
+// composer: title + body, all shops or one shop, a preview of how many phones it will reach, then a confirm step
+function openNotify() {
+  $('#nform').hidden = false; $('#nconfirm').hidden = true; $('#nresult').textContent = '';
+  $('#nt').value = ''; $('#nb').value = '';
+  $('#nw').innerHTML = '<option value="0">كل المحلات</option>' +
+    state.list.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  openSheet('#notifybox');
+  setTimeout(() => $('#nt').focus(), 60);
+  audience();
+}
+async function audience() {
+  const id = +$('#nw').value || 0;
+  const el = $('#naud');
+  el.textContent = 'بحسب الأجهزة…';
+  try {
+    const r = await api('GET', '/push/audience?tenant_id=' + id);
+    state.aud = r;
+    let t = r.devices ? `هيوصل لـ ${r.devices} جهاز في ${r.shops} محل.` : 'مفيش أجهزة مسجلة للهدف ده لسه.';
+    if (r.push && !r.push.on) t += ' الإشعارات مش متظبطة على السيرفر دلوقتي.';
+    el.textContent = t;
+  } catch (e) { el.textContent = e.message; }
+}
+$('#notify').onclick = openNotify;
+$('#notifyx').onclick = () => closeSheet('#notifybox');
+$('#nw').onchange = audience;
+$('#nnext').onclick = () => {
+  const title = $('#nt').value.trim(), body = $('#nb').value.trim();
+  if (!title) return toast('العنوان مطلوب', true);
+  if (!body) return toast('النص مطلوب', true);
+  const target = +$('#nw').value || 0;
+  const name = target ? ((state.list.find((t) => t.id === target) || {}).name || 'محل') : 'كل المحلات';
+  const devices = state.aud && state.aud.devices != null ? state.aud.devices : '—';
+  $('#nsum').innerHTML = [['العنوان', title], ['النص', body], ['المستلمين', name], ['الأجهزة', devices]]
+    .map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+  $('#nform').hidden = true; $('#nconfirm').hidden = false;
+};
+$('#nback').onclick = () => { $('#nconfirm').hidden = true; $('#nform').hidden = false; };
+// the send is one call to the server; the result line stays so he can read what actually went out
+$('#nsend').onclick = () => act(async () => {
+  const r = await api('POST', '/push/send', { title: $('#nt').value.trim(), body: $('#nb').value.trim(), tenant_id: +$('#nw').value || 0 });
+  const errs = r.errors && r.errors.length ? ` (${r.errors.join(', ')})` : '';
+  $('#nresult').textContent = `اتبعت لـ ${r.sent} جهاز من ${r.devices}` + (r.failed ? ` · فشل ${r.failed}${errs}` : '') + '.';
+  toast('اتبعت');
+  audience();
 });
 
 /* ---- auth ---- */

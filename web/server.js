@@ -512,6 +512,7 @@ require('./extra')(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TOD
 require('./exports')(app, { db, auth, owner, h, audit });
 require('./admin')(app, { db, h, bad, str, num, HttpError, bcrypt, jwt, SECRET, log, hit, buckets, limiter, TZ, userCache });
 require('./restore')(app, { db, auth, owner, h, audit, bad, HttpError, hit, tooMany, bcrypt });
+require('./push')(app, { db, auth, h, bad, str });
 app.get('/api/audit', auth, owner, h(async (req, res) => {
   res.json(await db.query(`SELECT a.id, a.action, a.detail, a.created_at, u.name AS by FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.tenant_id=$1 ORDER BY a.id DESC LIMIT 100`, [req.user.tenant]));
 }));
@@ -526,7 +527,7 @@ app.get('/api/status', auth, owner, h(async (req, res) => {
   try { await db.query('SELECT 1'); } catch { dbOk = false; }
   const ms = Date.now() - t;
   try { size = (await db.query('SELECT pg_database_size(current_database())::float8 AS s'))[0].s; } catch {}
-  res.json({ version: VERSION, commit: COMMIT, node: process.version, uptime_s: Math.round((Date.now() - STARTED) / 1000), db_ok: dbOk, db_ms: ms, db_size_mb: size == null ? null : Math.round(size / 1048576 * 10) / 10, db_free_limit_mb: 512, errors_since_start: errorCount, recent_errors: recentErrors.slice(-10).reverse() });
+  res.json({ version: VERSION, commit: COMMIT, node: process.version, push: require('./push').status(), uptime_s: Math.round((Date.now() - STARTED) / 1000), db_ok: dbOk, db_ms: ms, db_size_mb: size == null ? null : Math.round(size / 1048576 * 10) / 10, db_free_limit_mb: 512, errors_since_start: errorCount, recent_errors: recentErrors.slice(-10).reverse() });
 }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'غير موجود' }));
 app.use((err, req, res, next) => {
@@ -557,6 +558,7 @@ async function migrate() {
 async function start() {
   await renameLegacy();
   await migrate();
+  require('./push').init(log);
   const port = process.env.PORT || 3000;
   const srv = app.listen(port, () => log('info', 'listening', { port, version: VERSION, commit: COMMIT }));
   srv.keepAliveTimeout = 65000;

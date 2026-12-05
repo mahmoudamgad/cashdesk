@@ -92,7 +92,10 @@
           <h2>المحلات</h2>
           <p id="subcount">كل المحلات المسجلة</p>
         </div>
-        <button class="btn prim" id="add">+ إضافة جديد</button>
+        <div class="acts">
+          <button class="btn soft" id="notify">إشعار</button>
+          <button class="btn prim" id="add">+ إضافة جديد</button>
+        </div>
       </div>
 
       <div class="tools">
@@ -171,6 +174,31 @@
     <div class="muted" id="credsnote">تظهر مرة واحدة بس. ابعتهم لصاحب المحل، وهو يقدر يغيرها بعدين.</div>
     <div class="cred" id="credsval"></div>
     <div style="margin-top:14px"><button class="btn soft block" id="credsc">نسخ البيانات</button></div>
+  </div>
+</div>
+
+<!-- send a notification (super admin) -->
+<div class="modal" id="notifybox" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="notifytitle">
+    <div class="sheet-head"><h3 id="notifytitle">إرسال إشعار</h3><button class="x" id="notifyx" aria-label="إغلاق">✕</button></div>
+
+    <div id="nform">
+      <label for="nt">العنوان</label><input id="nt" maxlength="80" placeholder="عنوان الإشعار">
+      <label for="nb">النص</label><textarea id="nb" maxlength="500" rows="3" placeholder="نص الإشعار"></textarea>
+      <label for="nw">المستلمين</label><select id="nw"><option value="0">كل المحلات</option></select>
+      <div class="muted" id="naud" style="margin-top:10px">بحسب الأجهزة…</div>
+      <div style="margin-top:16px"><button class="btn prim block" id="nnext">مراجعة وإرسال</button></div>
+    </div>
+
+    <div id="nconfirm" hidden>
+      <div class="kvg" id="nsum"></div>
+      <div class="muted" style="margin-top:10px">الإشعار مش بيترجع بعد ما يتبعت. راجع العنوان والنص والمستلمين.</div>
+      <div class="acts" style="margin-top:14px">
+        <button class="btn prim" id="nsend">تأكيد الإرسال</button>
+        <button class="btn ghost" id="nback">رجوع للتعديل</button>
+      </div>
+      <div class="muted" id="nresult" style="margin-top:12px"></div>
+    </div>
   </div>
 </div>
 

@@ -7,6 +7,7 @@
 | `DATABASE_URL` | yes | Postgres connection string (Neon). `db.js` strips any `sslmode` parameter and connects with `ssl: {rejectUnauthorized: false}`. |
 | `JWT_SECRET` | yes | Signing key for both token families. The app throws at boot in production without it. Changing it logs everyone out. |
 | `SETUP_CODE` | yes | Gates the one-time first-account setup and the super-admin password recovery. Without it in production, signup and recovery are refused. |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | for push | The Firebase service account key for project `upclicks-cashdesk`, as the whole key file on one line. Without it the server boots normally and push is off: the log says `push_off` with the reason and the admin composer reports it. Never put the key in the repo. |
 | `NODE_ENV` | yes (`production`) | Enables the production-only guards above. |
 | `PORT` | set by host | Default 3000. |
 | `RATE_API_PER_MIN` | no | Per-IP API limit, default 900/min. Raise it for load tests. |

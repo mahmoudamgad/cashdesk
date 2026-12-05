@@ -144,6 +144,15 @@ Limits: `withdraw` totals are compared to `daily_limit`/`monthly_limit`; `deposi
 | GET | `/api/export/:table.csv` | owner | `table` ∈ transactions, machine_ops, sales, expenses, debts, repairs, wallets, products. Up to 100 000 rows, UTF-8 BOM, formula-injection guarded. Audited `export_csv`. |
 | POST | `/api/restore` | owner | Body = a version-2 backup. Without `?confirm=REPLACE` a non-empty shop returns `409` with `code: confirm`. Everything runs in one transaction (advisory lock 727003); any error rolls back. Staff accounts and the audit log are not restored. Limit: 12 restores per user per hour. |
 
+## Push notifications (FCM)
+
+| Method | Path | Auth | Body | Notes |
+| --- | --- | --- | --- | --- |
+| POST | `/api/push/token` | auth | `{token, platform?, app_version?, device?}` | Registers the phone's FCM token for the caller's user and shop. The token is unique: registering the same phone again updates that row (so a phone that changes hands moves to the new user) |
+| POST | `/api/push/token/remove` | auth | `{token}` | Drops the token, but only if it belongs to the caller. `{ok, removed:0\|1}` |
+
+Sending needs `FIREBASE_SERVICE_ACCOUNT_JSON` on the server. Without it the endpoints still answer and the answer says push is off (`push: "off"`), and the boot log has one `push_off` line with the reason.
+
 ## Super admin (`/api/admin/*`)
 
 | Method | Path | Auth | Body | Notes |
@@ -159,6 +168,8 @@ Limits: `withdraw` totals are compared to `daily_limit`/`monthly_limit`; `deposi
 | POST | `/api/admin/tenants/:id/extend` | admin | `{months}` | 1..36, from `max(today, subscription_end)` |
 | POST | `/api/admin/tenants/:id/status` | admin | `{suspended}` | Clears the user cache for that tenant so open sessions stop at once |
 | POST | `/api/admin/tenants/:id/owner-password` | admin | – | Returns `{username, password}` once; bumps `pw_ver` |
+| GET | `/api/admin/push/audience?tenant_id=` | admin | – | `{devices, shops, push:{on,project,reason}}` for every shop (`0` or omitted) or one shop. Drives the count shown before a send |
+| POST | `/api/admin/push/send` | admin | `{title, body, tenant_id?}` or `{title, body, token}` | One notification to every phone of every shop, of one shop, or of one device. Returns `{sent, failed, removed, errors, devices, title, body}`; max 30 sends per admin per hour; `403 code: push_off` when the key is missing |
 
 ## Health
 
