@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>لوحة الأدمن · دفتر الكاش</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  body{background:#eef3f0}
+  .awrap{max-width:760px;margin:0 auto;padding:18px 16px 60px}
+  .ahead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:6px 0 16px}
+  .ahead h1{margin:0;font-size:21px;font-weight:800;color:#0b6b4f}
+  .ahead small{display:block;color:#566860;font-weight:500;font-size:12.5px}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:end}
+  .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+  label{display:block;font-size:13px;font-weight:700;color:#3c5148;margin:10px 0 6px}
+  .tcard{background:#fff;border-radius:18px;padding:14px;margin-bottom:12px;box-shadow:0 4px 16px rgba(11,107,79,.07)}
+  .tcard h3{margin:0 0 2px;font-size:17px}
+  .meta{font-size:13px;color:#566860;line-height:1.7}
+  .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .pill{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700}
+  .ok{background:#e6f5ef;color:#0b6b4f}.bad{background:#fde8ea;color:#d64550}.amb{background:#fff1dc;color:#b06a00}.gray{background:#eceff0;color:#566860}
+  .cred{background:#0f2b22;color:#eafff5;border-radius:14px;padding:14px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:15px;word-break:break-all;line-height:1.9}
+  .muted{color:#566860;font-size:12.5px;line-height:1.7}
+  #msg{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:#14231d;color:#fff;padding:11px 18px;border-radius:14px;z-index:20;max-width:92%;font-weight:600}
+  #msg.err{background:#d64550}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="awrap">
+  <div class="ahead">
+    <div><h1>لوحة الأدمن</h1><small>دفتر الكاش · إدارة المحلات والاشتراكات</small></div>
+    <button class="btn sec sm" id="out" hidden>خروج</button>
+  </div>
+
+  <div id="boot" hidden>
+    <div class="card">
+      <b>أول تشغيل: اعمل حساب الأدمن</b>
+      <div class="muted">ده مرة واحدة بس. بعده المحلات بتتضاف من هنا.</div>
+      <label>اسم المستخدم</label><input id="bu" autocapitalize="off" autocomplete="username">
+      <label>كلمة السر (8 حروف على الأقل)</label><input id="bp" type="password" autocomplete="new-password">
+      <label id="bcl">كود التفعيل (SETUP_CODE)</label><input id="bc">
+      <div style="margin-top:14px"><button class="btn" id="bgo">إنشاء حساب الأدمن</button></div>
+    </div>
+  </div>
+
+  <div id="login" hidden>
+    <div class="card">
+      <label>اسم المستخدم</label><input id="lu" autocapitalize="off" autocomplete="username">
+      <label>كلمة السر</label><input id="lp" type="password" autocomplete="current-password">
+      <div style="margin-top:14px"><button class="btn" id="lgo">دخول</button></div>
+    </div>
+  </div>
+
+  <div id="panel" hidden>
+    <div class="card">
+      <b>محل جديد</b>
+      <label>اسم المحل</label><input id="tn" placeholder="محل النور للمحافظ">
+      <div class="row2"><div><label>اسم صاحب المحل</label><input id="to"></div><div><label>اسم المستخدم بتاعه</label><input id="tu" autocapitalize="off" placeholder="owner1"></div></div>
+      <div class="row2"><div><label>مدة الاشتراك</label><select id="tm"><option value="1">شهر</option><option value="3">3 شهور</option><option value="6">6 شهور</option><option value="12">سنة</option><option value="0">بدون تاريخ</option></select></div>
+      <div><label>كلمة السر (اختياري)</label><input id="tp" autocapitalize="off" placeholder="تتولد أوتوماتيك"></div></div>
+      <div style="margin-top:14px"><button class="btn" id="tgo">إنشاء المحل</button></div>
+      <div class="muted" style="margin-top:8px">لو سبت كلمة السر فاضية، هتتولد واحدة قوية وتظهر مرة واحدة بس. ابعتها لصاحب المحل، وهو يقدر يغيرها بعدين.</div>
+    </div>
+
+    <div id="list"></div>
+  </div>
+</div>
+<div id="msg" hidden></div>
+<script src="/admin.js"></script>
+</body>
+</html>

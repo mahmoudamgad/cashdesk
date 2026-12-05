@@ -41,6 +41,7 @@ app.use((req, res, next) => {
 const bigJson = express.json({ limit: '8mb' }), smallJson = express.json({ limit: '100kb' });
 app.use((req, res, next) => (req.path === '/api/restore' ? bigJson : smallJson)(req, res, next));
 app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res, p) => { if (p.endsWith('sw.js')) res.set('Cache-Control', 'no-cache'); } }));
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
 
 class HttpError extends Error { constructor(s, m, code) { super(m); this.status = s; this.code = code; } }
 const bad = (m, code) => new HttpError(400, m, code);
@@ -77,23 +78,30 @@ const tooMany = (res) => res.status(429).json({ error: 'محاولات كتير�
 const limiter = (req, res, next) => (hit('login:' + req.ip, 30, 15 * 60e3) ? next() : tooMany(res));
 const signupLimiter = (req, res, next) => (hit("signup:" + req.ip, 10, 3600e3) ? next() : tooMany(res));
 app.use('/api', (req, res, next) => (hit('api:' + req.ip, +process.env.RATE_API_PER_MIN || 900, 60e3) ? next() : tooMany(res)));
-const sign = (u) => jwt.sign({ id: u.id, shop: u.shop_id, role: u.role, name: u.name, pv: u.pw_ver || 0 }, SECRET, { expiresIn: '12h', algorithm: 'HS256' });
+const sign = (u) => jwt.sign({ id: u.id, tenant: u.tenant_id, role: u.role, name: u.name, pv: u.pw_ver || 0 }, SECRET, { expiresIn: '12h', algorithm: 'HS256' });
 const DUMMY = bcrypt.hashSync('not-a-real-password', 10);
 const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (Buffer.byteLength(pw) > 72) throw bad('كلمة السر طويلة جدا (أقصى 72 بايت، حوالي 36 حرف عربي)'); };
 const userCache = new Map();
+const U_CACHE_MS = Number(process.env.USER_CACHE_MS || 15000);
 setInterval(() => userCache.clear(), 600e3).unref();
 const auth = h(async (req, res, next) => {
   const t = (req.headers.authorization || '').replace('Bearer ', '');
   try { req.user = jwt.verify(t, SECRET, { algorithms: ['HS256'] }); } catch { throw new HttpError(401, 'سجل دخول من جديد'); }
+  req.user.tenant = req.user.tenant || req.user.shop; // tokens issued before the rename carry the old claim name
   // user row cached 15s (saves a database round trip per request). Every change to a user clears it, so a deactivation or
   // password change takes effect on the next request (single instance; with several instances the worst case is 15s).
   let u = userCache.get(req.user.id);
-  if (!u || Date.now() - u.at > 15e3) {
-    const rows = await db.query('SELECT active, role, pw_ver FROM users WHERE id=$1', [req.user.id]);
+  if (!u || Date.now() - u.at > U_CACHE_MS) {
+    const rows = await db.query(`SELECT u.active, u.role, u.pw_ver, u.tenant_id, t.status,
+        (t.subscription_end IS NULL OR t.subscription_end >= (now() AT TIME ZONE '${TZ}')::date) AS sub_ok
+      FROM users u JOIN tenants t ON t.id=u.tenant_id WHERE u.id=$1`, [req.user.id]);
     u = rows.length ? { ...rows[0], at: Date.now() } : null;
     if (u) userCache.set(req.user.id, u); else userCache.delete(req.user.id);
   }
   if (!u || !u.active || (u.pw_ver || 0) !== (req.user.pv || 0)) throw new HttpError(401, 'سجل دخول من جديد');
+  // a suspended or expired tenant is shut out on every request, not only at login, so an open session stops working
+  if (u.status !== 'active') throw new HttpError(403, 'المحل موقوف. كلم صاحب التطبيق', 'suspended');
+  if (!u.sub_ok) throw new HttpError(403, 'اشتراك المحل انتهى. كلم صاحب التطبيق للتجديد', 'expired');
   req.user.role = u.role;
   // Idempotency: a repeated POST with the same Idempotency-Key replays the first answer instead of running twice.
   const key = req.method === 'POST' ? String(req.headers['idempotency-key'] || '').slice(0, 80) : '';
@@ -117,20 +125,20 @@ const auth = h(async (req, res, next) => {
   }
   next();
 });
-const audit = (req, action, detail) => db.query('INSERT INTO audit_log(shop_id,user_id,action,detail) VALUES($1,$2,$3,$4)', [req.user.shop, req.user.id, action, detail ? JSON.stringify(detail).slice(0, 500) : null]).catch((e) => log('error', 'audit', { msg: e.message }));
+const audit = (req, action, detail) => db.query('INSERT INTO audit_log(tenant_id,user_id,action,detail) VALUES($1,$2,$3,$4)', [req.user.tenant, req.user.id, action, detail ? JSON.stringify(detail).slice(0, 500) : null]).catch((e) => log('error', 'audit', { msg: e.message }));
 const owner = (req, res, next) => (req.user.role === 'owner' ? next() : next(new HttpError(403, 'الصلاحية للمالك فقط')));
 
-// Signup is a one-time setup: allowed only while no user exists, and (when SETUP_CODE is set) only with that code.
-// In production without SETUP_CODE, signup stays closed so nobody can claim an empty server.
+// Signup is a one-time setup: allowed only while the app has no super admin and no tenant yet, and (when SETUP_CODE is set)
+// only with that code. After that every tenant is created from the admin panel, so nobody can claim the server.
 const SETUP_CODE = process.env.SETUP_CODE || '';
-const setupOpen = async () => !(await db.query('SELECT 1 FROM users LIMIT 1')).length;
+const setupOpen = async () => !(await db.query('SELECT 1 FROM admins LIMIT 1')).length && !(await db.query('SELECT 1 FROM users LIMIT 1')).length;
 const safeEq = (a, b) => { const A = Buffer.from(String(a)), B = Buffer.from(String(b)); return A.length === B.length && require('crypto').timingSafeEqual(A, B); };
 app.get('/api/setup-status', h(async (req, res) => {
   const open = await setupOpen();
   res.json({ open: open && (!!SETUP_CODE || process.env.NODE_ENV !== 'production'), needs_code: !!SETUP_CODE, configured: !!SETUP_CODE || process.env.NODE_ENV !== 'production' });
 }));
 app.post('/api/signup', signupLimiter, h(async (req, res) => {
-  if (!(await setupOpen())) throw new HttpError(403, 'التسجيل مقفول. اطلب من المالك يضيفك كموظف');
+  if (!(await setupOpen())) throw new HttpError(403, 'التسجيل مقفول. المحلات بتتضاف من صاحب التطبيق');
   if (process.env.NODE_ENV === 'production' && !SETUP_CODE) throw new HttpError(403, 'السيرفر لسه متظبطش (SETUP_CODE)');
   if (SETUP_CODE && !safeEq(String(req.body.setup_code || '').slice(0, 200), SETUP_CODE)) { hit('setupfail:' + req.ip, 1e9, 3600e3); throw new HttpError(403, 'كود التفعيل غلط'); }
   const shop = str(req.body.shop, 'اسم المحل'), name = str(req.body.name, 'الاسم');
@@ -140,9 +148,9 @@ app.post('/api/signup', signupLimiter, h(async (req, res) => {
   const hash = await bcrypt.hash(pw, 10);
   const u = await db.tx(async (q) => {
     await q('SELECT pg_advisory_xact_lock(727002)');
-    if ((await q('SELECT 1 FROM users LIMIT 1')).length) throw new HttpError(403, 'التسجيل مقفول');
-    const s = (await q('INSERT INTO shops(name) VALUES($1) RETURNING id', [shop]))[0];
-    return (await q(`INSERT INTO users(shop_id,name,username,pass_hash,role) VALUES($1,$2,$3,$4,'owner') RETURNING *`, [s.id, name, username, hash]))[0];
+    if ((await q('SELECT 1 FROM admins LIMIT 1')).length || (await q('SELECT 1 FROM users LIMIT 1')).length) throw new HttpError(403, 'التسجيل مقفول');
+    const s = (await q('INSERT INTO tenants(name) VALUES($1) RETURNING id', [shop]))[0];
+    return (await q(`INSERT INTO users(tenant_id,name,username,pass_hash,role) VALUES($1,$2,$3,$4,'owner') RETURNING *`, [s.id, name, username, hash]))[0];
   });
   res.json({ token: sign(u), user: { name: u.name, role: u.role } });
 }));
@@ -159,31 +167,36 @@ app.post('/api/login', limiter, h(async (req, res) => {
   if (!ok && clean !== raw && clean) ok = await bcrypt.compare(clean, u ? u.pass_hash : DUMMY);
   ok = ok && u && u.active;
   if (!ok) { hit('fail:' + uname, 1e9, 15 * 60e3); hit('fail:' + uname + ':' + req.ip, 1e9, 15 * 60e3); throw new HttpError(401, 'بيانات الدخول غلط'); }
+  // the tenant must be active and inside its subscription; the same check runs on every request in auth()
+  const t = (await db.query(`SELECT status, (subscription_end IS NULL OR subscription_end >= (now() AT TIME ZONE '${TZ}')::date) AS sub_ok FROM tenants WHERE id=$1`, [u.tenant_id]))[0];
+  if (t && t.status !== 'active') throw new HttpError(403, 'المحل موقوف. كلم صاحب التطبيق', 'suspended');
+  if (t && !t.sub_ok) throw new HttpError(403, 'اشتراك المحل انتهى. كلم صاحب التطبيق للتجديد', 'expired');
   buckets.delete('fail:' + uname + ':' + req.ip);
   res.json({ token: sign(u), user: { name: u.name, role: u.role } });
 }));
 app.get('/api/me', auth, h(async (req, res) => {
-  const s = (await db.query('SELECT name, opening_cash FROM shops WHERE id=$1', [req.user.shop]))[0];
+  const s = (await db.query(`SELECT name, opening_cash, status, subscription_end,
+      (subscription_end - (now() AT TIME ZONE '${TZ}')::date) AS days_left FROM tenants WHERE id=$1`, [req.user.tenant]))[0];
   res.json({ user: { name: req.user.name, role: req.user.role }, shop: s });
 }));
 app.put('/api/shop', auth, owner, h(async (req, res) => {
-  await db.query('UPDATE shops SET name=$1, opening_cash=$2 WHERE id=$3',
-    [str(req.body.name, 'اسم المحل'), num(req.body.opening_cash ?? 0, 'رصيد الدرج', { allowZero: true }), req.user.shop]);
+  await db.query('UPDATE tenants SET name=$1, opening_cash=$2 WHERE id=$3',
+    [str(req.body.name, 'اسم المحل'), num(req.body.opening_cash ?? 0, 'رصيد الدرج', { allowZero: true }), req.user.tenant]);
   audit(req, 'shop_update', { opening_cash: req.body.opening_cash });
   res.json({ ok: true });
 }));
 
 // ---------- staff ----------
 app.get('/api/users', auth, owner, h(async (req, res) => {
-  res.json(await db.query('SELECT id,name,username,role,active FROM users WHERE shop_id=$1 ORDER BY id', [req.user.shop]));
+  res.json(await db.query('SELECT id,name,username,role,active FROM users WHERE tenant_id=$1 ORDER BY id', [req.user.tenant]));
 }));
 app.post('/api/users', auth, owner, h(async (req, res) => {
   const username = str(req.body.username, 'اسم المستخدم', 40).toLowerCase();
   if (!/^[a-z0-9_.]+$/.test(username)) throw bad('اسم المستخدم حروف إنجليزي وأرقام فقط');
   const pw = String(req.body.password || ''); pwOk(pw);
   if ((await db.query('SELECT 1 FROM users WHERE username=$1', [username])).length) throw bad('اسم المستخدم مستخدم قبل كده');
-  await db.query(`INSERT INTO users(shop_id,name,username,pass_hash,role) VALUES($1,$2,$3,$4,'staff')`,
-    [req.user.shop, str(req.body.name, 'الاسم'), username, await bcrypt.hash(pw, 10)]);
+  await db.query(`INSERT INTO users(tenant_id,name,username,pass_hash,role) VALUES($1,$2,$3,$4,'staff')`,
+    [req.user.tenant, str(req.body.name, 'الاسم'), username, await bcrypt.hash(pw, 10)]);
   audit(req, 'staff_add', { username });
   res.json({ ok: true });
 }));
@@ -191,15 +204,15 @@ app.put('/api/users/:id', auth, owner, h(async (req, res) => {
   const id = +req.params.id;
   if (id === req.user.id) throw bad('مينفعش توقف نفسك');
   userCache.delete(id);
-  const t = (await db.query('SELECT id, role FROM users WHERE id=$1 AND shop_id=$2', [id, req.user.shop]))[0];
+  const t = (await db.query('SELECT id, role FROM users WHERE id=$1 AND tenant_id=$2', [id, req.user.tenant]))[0];
   if (!t) throw new HttpError(404, 'الموظف مش موجود');
   if (t.role === 'owner') throw new HttpError(403, 'مينفعش تعدل المالك');
   if (req.body.password) {
     const pw = String(req.body.password); pwOk(pw);
-    await db.query('UPDATE users SET pass_hash=$1, pw_ver=pw_ver+1 WHERE id=$2 AND shop_id=$3', [await bcrypt.hash(pw, 10), id, req.user.shop]);
+    await db.query('UPDATE users SET pass_hash=$1, pw_ver=pw_ver+1 WHERE id=$2 AND tenant_id=$3', [await bcrypt.hash(pw, 10), id, req.user.tenant]);
     audit(req, 'staff_password', { id });
   }
-  if (typeof req.body.active === 'boolean') { await db.query('UPDATE users SET active=$1 WHERE id=$2 AND shop_id=$3', [req.body.active, id, req.user.shop]); audit(req, 'staff_active', { id, active: req.body.active }); }
+  if (typeof req.body.active === 'boolean') { await db.query('UPDATE users SET active=$1 WHERE id=$2 AND tenant_id=$3', [req.body.active, id, req.user.tenant]); audit(req, 'staff_active', { id, active: req.body.active }); }
   userCache.delete(id);
   res.json({ ok: true });
 }));
@@ -222,22 +235,22 @@ const walletUsage = `
     COALESCE(SUM(t.amount) FILTER (WHERE t.type='withdraw' AND ${MONTH.replace(/created_at/g, 't.created_at')}),0) AS in_month,
     COALESCE(SUM(t.amount) FILTER (WHERE t.type<>'withdraw' AND ${MONTH.replace(/created_at/g, 't.created_at')}),0) AS out_month
   FROM wallets w LEFT JOIN transactions t ON t.wallet_id=w.id AND NOT t.voided
-  WHERE w.shop_id=$1 GROUP BY w.id ORDER BY w.active DESC, w.id`;
-app.get('/api/wallets', auth, h(async (req, res) => res.json(await db.query(walletUsage, [req.user.shop]))));
+  WHERE w.tenant_id=$1 GROUP BY w.id ORDER BY w.active DESC, w.id`;
+app.get('/api/wallets', auth, h(async (req, res) => res.json(await db.query(walletUsage, [req.user.tenant]))));
 app.post('/api/wallets', auth, owner, h(async (req, res) => {
   const b = req.body;
   const r = await db.query(
-    'INSERT INTO wallets(shop_id,name,provider,number,balance,daily_limit,monthly_limit) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id',
-    [req.user.shop, str(b.name, 'اسم المحفظة', 60), str(b.provider, 'الشركة', 40), str(b.number, 'الرقم', 30, false),
+    'INSERT INTO wallets(tenant_id,name,provider,number,balance,daily_limit,monthly_limit) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+    [req.user.tenant, str(b.name, 'اسم المحفظة', 60), str(b.provider, 'الشركة', 40), str(b.number, 'الرقم', 30, false),
       num(b.balance ?? 0, 'الرصيد', { allowZero: true }), num(b.daily_limit ?? 60000, 'الحد اليومي'), num(b.monthly_limit ?? 200000, 'الحد الشهري')]);
   res.json(r[0]);
 }));
 app.put('/api/wallets/:id', auth, owner, h(async (req, res) => {
   const b = req.body;
   const r = await db.query(
-    'UPDATE wallets SET name=$1, number=$2, daily_limit=$3, monthly_limit=$4, active=$5 WHERE id=$6 AND shop_id=$7 RETURNING id',
+    'UPDATE wallets SET name=$1, number=$2, daily_limit=$3, monthly_limit=$4, active=$5 WHERE id=$6 AND tenant_id=$7 RETURNING id',
     [str(b.name, 'اسم المحفظة', 60), str(b.number, 'الرقم', 30, false), num(b.daily_limit, 'الحد اليومي'), num(b.monthly_limit, 'الحد الشهري'),
-      b.active !== false, +req.params.id, req.user.shop]);
+      b.active !== false, +req.params.id, req.user.tenant]);
   if (!r.length) throw new HttpError(404, 'المحفظة مش موجودة');
   audit(req, 'wallet_edit', { id: +req.params.id, daily: b.daily_limit, monthly: b.monthly_limit, active: b.active !== false });
   res.json({ ok: true });
@@ -245,9 +258,9 @@ app.put('/api/wallets/:id', auth, owner, h(async (req, res) => {
 app.post('/api/wallets/:id/adjust', auth, owner, h(async (req, res) => {
   // owner corrects a wallet balance to the real figure (stock-take); logged as a note-less correction on the wallet only
   const bal = num(req.body.balance, 'الرصيد', { allowZero: true });
-  const old = (await db.query('SELECT balance FROM wallets WHERE id=$1 AND shop_id=$2', [+req.params.id, req.user.shop]))[0];
+  const old = (await db.query('SELECT balance FROM wallets WHERE id=$1 AND tenant_id=$2', [+req.params.id, req.user.tenant]))[0];
   if (!old) throw new HttpError(404, 'المحفظة مش موجودة');
-  const r = await db.query('UPDATE wallets SET balance=$1 WHERE id=$2 AND shop_id=$3 RETURNING id', [bal, +req.params.id, req.user.shop]);
+  const r = await db.query('UPDATE wallets SET balance=$1 WHERE id=$2 AND tenant_id=$3 RETURNING id', [bal, +req.params.id, req.user.tenant]);
   if (!r.length) throw new HttpError(404, 'المحفظة مش موجودة');
   audit(req, 'wallet_adjust', { id: +req.params.id, from: old.balance, to: bal });
   res.json({ ok: true });
@@ -261,7 +274,7 @@ app.post('/api/transactions', auth, h(async (req, res) => {
   const phone = str(b.customer_phone, 'رقم العميل', 20, false), note = str(b.note, 'ملاحظة', 200, false);
   const force = b.force === true && req.user.role === 'owner';
   const out = await db.tx(async (q) => {
-    const w = (await q('SELECT * FROM wallets WHERE id=$1 AND shop_id=$2 FOR UPDATE', [+b.wallet_id, req.user.shop]))[0];
+    const w = (await q('SELECT * FROM wallets WHERE id=$1 AND tenant_id=$2 FOR UPDATE', [+b.wallet_id, req.user.tenant]))[0];
     if (!w || !w.active) throw bad('المحفظة غير متاحة');
     const dir = b.type === 'withdraw' ? "t.type='withdraw'" : "t.type<>'withdraw'";
     const u = (await q(`SELECT
@@ -278,22 +291,22 @@ app.post('/api/transactions', auth, h(async (req, res) => {
     if (b.type === 'withdraw' && commission > amount) throw bad('العمولة أكبر من المبلغ');
     if (!force && cents(w.balance) + cents(walletDelta) < 0) throw new HttpError(409, `رصيد المحفظة مش كفاية (${w.balance})`, 'balance');
     await q('UPDATE wallets SET balance=balance+$1 WHERE id=$2', [walletDelta, w.id]);
-    return (await q(`INSERT INTO transactions(shop_id,wallet_id,type,amount,commission,cash_delta,wallet_delta,customer_phone,note,user_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [req.user.shop, w.id, b.type, amount, commission, cashDelta, walletDelta, phone, note, req.user.id]))[0];
+    return (await q(`INSERT INTO transactions(tenant_id,wallet_id,type,amount,commission,cash_delta,wallet_delta,customer_phone,note,user_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [req.user.tenant, w.id, b.type, amount, commission, cashDelta, walletDelta, phone, note, req.user.id]))[0];
   });
   res.json(out);
 }));
 app.get('/api/transactions', auth, h(async (req, res) => {
   const lim = Math.max(1, Math.min(Math.floor(+req.query.limit) || 50, 200));
-  const params = [req.user.shop, lim]; let where = '';
+  const params = [req.user.tenant, lim]; let where = '';
   if (req.query.date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)) { params.push(req.query.date); where = ` AND ${DAY.replace(/created_at/g, 't.created_at')} = $3`; }
   res.json(await db.query(`SELECT t.id, t.type, t.amount, t.commission, t.customer_phone, t.note, t.voided, t.created_at,
       w.name AS wallet, u.name AS by FROM transactions t JOIN wallets w ON w.id=t.wallet_id LEFT JOIN users u ON u.id=t.user_id
-      WHERE t.shop_id=$1${where} ORDER BY t.id DESC LIMIT $2`, params));
+      WHERE t.tenant_id=$1${where} ORDER BY t.id DESC LIMIT $2`, params));
 }));
 app.post('/api/transactions/:id/void', auth, owner, h(async (req, res) => {
   await db.tx(async (q) => {
-    const t = (await q('SELECT * FROM transactions WHERE id=$1 AND shop_id=$2 FOR UPDATE', [+req.params.id, req.user.shop]))[0];
+    const t = (await q('SELECT * FROM transactions WHERE id=$1 AND tenant_id=$2 FOR UPDATE', [+req.params.id, req.user.tenant]))[0];
     if (!t) throw new HttpError(404, 'العملية مش موجودة');
     if (t.voided) throw bad('العملية ملغية قبل كده');
     const w = (await q('SELECT balance FROM wallets WHERE id=$1 FOR UPDATE', [t.wallet_id]))[0];
@@ -309,14 +322,14 @@ app.post('/api/transactions/:id/void', auth, owner, h(async (req, res) => {
 app.get('/api/customers', auth, h(async (req, res) => {
   res.json(await db.query(`SELECT c.id, c.name, c.phone,
     COALESCE(SUM(CASE d.kind WHEN 'debt' THEN d.amount ELSE -d.amount END),0) AS balance
-    FROM customers c LEFT JOIN debts d ON d.customer_id=c.id WHERE c.shop_id=$1 GROUP BY c.id ORDER BY balance DESC, c.name`, [req.user.shop]));
+    FROM customers c LEFT JOIN debts d ON d.customer_id=c.id WHERE c.tenant_id=$1 GROUP BY c.id ORDER BY balance DESC, c.name`, [req.user.tenant]));
 }));
 app.post('/api/customers', auth, h(async (req, res) => {
-  const r = await db.query('INSERT INTO customers(shop_id,name,phone) VALUES($1,$2,$3) RETURNING id', [req.user.shop, str(req.body.name, 'اسم العميل', 80), str(req.body.phone, 'الموبايل', 20, false)]);
+  const r = await db.query('INSERT INTO customers(tenant_id,name,phone) VALUES($1,$2,$3) RETURNING id', [req.user.tenant, str(req.body.name, 'اسم العميل', 80), str(req.body.phone, 'الموبايل', 20, false)]);
   res.json(r[0]);
 }));
 app.get('/api/customers/:id/debts', auth, h(async (req, res) => {
-  const c = (await db.query('SELECT id,name,phone FROM customers WHERE id=$1 AND shop_id=$2', [+req.params.id, req.user.shop]))[0];
+  const c = (await db.query('SELECT id,name,phone FROM customers WHERE id=$1 AND tenant_id=$2', [+req.params.id, req.user.tenant]))[0];
   if (!c) throw new HttpError(404, 'العميل مش موجود');
   c.entries = await db.query('SELECT id,kind,amount,note,created_at FROM debts WHERE customer_id=$1 ORDER BY id DESC LIMIT 200', [c.id]);
   res.json(c);
@@ -325,28 +338,28 @@ app.post('/api/customers/:id/debts', auth, h(async (req, res) => {
   if (!['debt', 'payment'].includes(req.body.kind)) throw bad('نوع غلط');
   const amount = num(req.body.amount, 'المبلغ');
   await db.tx(async (q) => {
-    if (!(await q('SELECT 1 FROM customers WHERE id=$1 AND shop_id=$2 FOR UPDATE', [+req.params.id, req.user.shop])).length) throw new HttpError(404, 'العميل مش موجود');
+    if (!(await q('SELECT 1 FROM customers WHERE id=$1 AND tenant_id=$2 FOR UPDATE', [+req.params.id, req.user.tenant])).length) throw new HttpError(404, 'العميل مش موجود');
     if (req.body.kind === 'payment') {
       const b = (await q(`SELECT COALESCE(SUM(CASE kind WHEN 'debt' THEN amount ELSE -amount END),0) AS b FROM debts WHERE customer_id=$1`, [+req.params.id]))[0].b;
       if (cents(amount) > cents(b)) throw bad(`السداد أكبر من المديونية (${b})`);
     }
-    await q('INSERT INTO debts(shop_id,customer_id,kind,amount,note,user_id) VALUES($1,$2,$3,$4,$5,$6)',
-      [req.user.shop, +req.params.id, req.body.kind, amount, str(req.body.note, 'ملاحظة', 200, false), req.user.id]);
+    await q('INSERT INTO debts(tenant_id,customer_id,kind,amount,note,user_id) VALUES($1,$2,$3,$4,$5,$6)',
+      [req.user.tenant, +req.params.id, req.body.kind, amount, str(req.body.note, 'ملاحظة', 200, false), req.user.id]);
   });
   res.json({ ok: true });
 }));
 
 // ---------- expenses ----------
 app.get('/api/expenses', auth, owner, h(async (req, res) => {
-  res.json(await db.query('SELECT id,title,category,amount,created_at FROM expenses WHERE shop_id=$1 ORDER BY id DESC LIMIT 100', [req.user.shop]));
+  res.json(await db.query('SELECT id,title,category,amount,created_at FROM expenses WHERE tenant_id=$1 ORDER BY id DESC LIMIT 100', [req.user.tenant]));
 }));
 app.post('/api/expenses', auth, h(async (req, res) => {
-  await db.query('INSERT INTO expenses(shop_id,title,category,amount,user_id) VALUES($1,$2,$3,$4,$5)',
-    [req.user.shop, str(req.body.title, 'البند', 100), str(req.body.category, 'التصنيف', 40, false), num(req.body.amount, 'المبلغ'), req.user.id]);
+  await db.query('INSERT INTO expenses(tenant_id,title,category,amount,user_id) VALUES($1,$2,$3,$4,$5)',
+    [req.user.tenant, str(req.body.title, 'البند', 100), str(req.body.category, 'التصنيف', 40, false), num(req.body.amount, 'المبلغ'), req.user.id]);
   res.json({ ok: true });
 }));
 app.delete('/api/expenses/:id', auth, owner, h(async (req, res) => {
-  const d = await db.query('DELETE FROM expenses WHERE id=$1 AND shop_id=$2 RETURNING title, amount', [+req.params.id, req.user.shop]);
+  const d = await db.query('DELETE FROM expenses WHERE id=$1 AND tenant_id=$2 RETURNING title, amount', [+req.params.id, req.user.tenant]);
   if (!d.length) throw new HttpError(404, 'مش موجود');
   audit(req, 'expense_delete', d[0]);
   res.json({ ok: true });
@@ -371,9 +384,9 @@ app.post('/api/plans', auth, h(async (req, res) => {
   const remaining = Math.round((total - down) * 100);
   const base = Math.floor(remaining / months);
   const id = await db.tx(async (q) => {
-    if (!(await q('SELECT 1 FROM customers WHERE id=$1 AND shop_id=$2', [+b.customer_id, req.user.shop])).length) throw bad('اختار عميل');
-    const p = (await q('INSERT INTO plans(shop_id,customer_id,item,total,down_payment,months) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',
-      [req.user.shop, +b.customer_id, str(b.item, 'الصنف', 120), total, down, months]))[0];
+    if (!(await q('SELECT 1 FROM customers WHERE id=$1 AND tenant_id=$2', [+b.customer_id, req.user.tenant])).length) throw bad('اختار عميل');
+    const p = (await q('INSERT INTO plans(tenant_id,customer_id,item,total,down_payment,months) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',
+      [req.user.tenant, +b.customer_id, str(b.item, 'الصنف', 120), total, down, months]))[0];
     for (let i = 0; i < months; i++) {
       const amt = (i === months - 1 ? remaining - base * (months - 1) : base) / 100; // last installment absorbs rounding
       await q('INSERT INTO plan_items(plan_id,due_date,amount) VALUES($1,$2,$3)', [p.id, addMonths(start, i), amt]);
@@ -388,10 +401,10 @@ app.get('/api/plans', auth, h(async (req, res) => {
       COALESCE(SUM(i.amount-i.paid) FILTER (WHERE i.due_date < ${TODAY} AND i.paid < i.amount),0) AS overdue,
       MIN(i.due_date) FILTER (WHERE i.paid < i.amount) AS next_due
     FROM plans p JOIN customers c ON c.id=p.customer_id JOIN plan_items i ON i.plan_id=p.id
-    WHERE p.shop_id=$1 GROUP BY p.id, c.name, c.phone ORDER BY (COALESCE(SUM(i.amount-i.paid),0)=0), overdue DESC, p.id DESC`, [req.user.shop]));
+    WHERE p.tenant_id=$1 GROUP BY p.id, c.name, c.phone ORDER BY (COALESCE(SUM(i.amount-i.paid),0)=0), overdue DESC, p.id DESC`, [req.user.tenant]));
 }));
 app.get('/api/plans/:id', auth, h(async (req, res) => {
-  const p = (await db.query(`SELECT p.*, c.name AS customer FROM plans p JOIN customers c ON c.id=p.customer_id WHERE p.id=$1 AND p.shop_id=$2`, [+req.params.id, req.user.shop]))[0];
+  const p = (await db.query(`SELECT p.*, c.name AS customer FROM plans p JOIN customers c ON c.id=p.customer_id WHERE p.id=$1 AND p.tenant_id=$2`, [+req.params.id, req.user.tenant]))[0];
   if (!p) throw new HttpError(404, 'الخطة مش موجودة');
   p.items = await db.query(`SELECT id, to_char(due_date,'YYYY-MM-DD') AS due_date, amount, paid FROM plan_items WHERE plan_id=$1 ORDER BY due_date, id`, [p.id]);
   res.json(p);
@@ -399,7 +412,7 @@ app.get('/api/plans/:id', auth, h(async (req, res) => {
 app.post('/api/plans/:id/pay', auth, h(async (req, res) => {
   let left = Math.round(num(req.body.amount, 'المبلغ') * 100);
   await db.tx(async (q) => {
-    if (!(await q('SELECT 1 FROM plans WHERE id=$1 AND shop_id=$2 FOR UPDATE', [+req.params.id, req.user.shop])).length) throw new HttpError(404, 'الخطة مش موجودة');
+    if (!(await q('SELECT 1 FROM plans WHERE id=$1 AND tenant_id=$2 FOR UPDATE', [+req.params.id, req.user.tenant])).length) throw new HttpError(404, 'الخطة مش موجودة');
     const items = await q('SELECT id, amount, paid FROM plan_items WHERE plan_id=$1 AND paid < amount ORDER BY due_date, id FOR UPDATE', [+req.params.id]);
     const due = items.reduce((s, i) => s + Math.round((i.amount - i.paid) * 100), 0);
     if (left > due) throw bad(`المبلغ أكبر من المتبقي (${due / 100})`);
@@ -417,31 +430,31 @@ app.post('/api/plans/:id/pay', auth, h(async (req, res) => {
 app.get('/api/dashboard', auth, h(async (req, res) => {
   // one statement = one round trip to the database (each extra query costs ~70-150 ms to Neon)
   const [r] = await db.query(`SELECT
-    (SELECT COUNT(*)::int FROM transactions WHERE shop_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_n,
-    (SELECT COALESCE(SUM(amount),0) FROM transactions WHERE shop_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_volume,
-    (SELECT COALESCE(SUM(commission),0) FROM transactions WHERE shop_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_commission,
-    (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM wallets WHERE shop_id=$1) AS wallets_total,
-    (SELECT opening_cash FROM shops WHERE id=$1)
-      + COALESCE((SELECT SUM(cash_delta) FROM transactions WHERE shop_id=$1 AND NOT voided),0)
-      - COALESCE((SELECT SUM(amount) FROM expenses WHERE shop_id=$1),0)
-      + COALESCE((SELECT SUM(cash_delta) FROM machine_ops WHERE shop_id=$1 AND NOT voided),0)
-      + COALESCE((SELECT SUM(cash_delta) FROM sales WHERE shop_id=$1 AND NOT voided),0)
-      + COALESCE((SELECT SUM(cash_delta) FROM stock_in WHERE shop_id=$1),0)
-      + COALESCE((SELECT COALESCE(SUM(paid),0) - COALESCE(SUM(cost) FILTER (WHERE status='delivered'),0) FROM repairs WHERE shop_id=$1),0) AS cash,
-    (SELECT COALESCE(SUM(CASE kind WHEN 'debt' THEN amount ELSE -amount END),0) FROM debts WHERE shop_id=$1) AS owed,
-    (SELECT COALESCE(SUM(i.amount-i.paid) FILTER (WHERE i.due_date < ${TODAY}),0) FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.shop_id=$1) AS overdue,
-    (SELECT COALESCE(SUM(i.amount-i.paid),0) FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.shop_id=$1) AS remaining,
-    (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM machines WHERE shop_id=$1) AS machines_total,
-    (SELECT COUNT(*)::int FROM shortages WHERE shop_id=$1 AND status<>'received') AS shortages_open,
-    (SELECT COUNT(*)::int FROM repairs WHERE shop_id=$1 AND status<>'delivered') AS repairs_open,
-    (SELECT COUNT(*)::int FROM repairs WHERE shop_id=$1 AND status='ready') AS repairs_ready,
-    (SELECT COUNT(*)::int FROM products WHERE shop_id=$1 AND active AND stock<=min_stock AND min_stock>0) AS low_stock`, [req.user.shop]);
+    (SELECT COUNT(*)::int FROM transactions WHERE tenant_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_n,
+    (SELECT COALESCE(SUM(amount),0) FROM transactions WHERE tenant_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_volume,
+    (SELECT COALESCE(SUM(commission),0) FROM transactions WHERE tenant_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_commission,
+    (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM wallets WHERE tenant_id=$1) AS wallets_total,
+    (SELECT opening_cash FROM tenants WHERE id=$1)
+      + COALESCE((SELECT SUM(cash_delta) FROM transactions WHERE tenant_id=$1 AND NOT voided),0)
+      - COALESCE((SELECT SUM(amount) FROM expenses WHERE tenant_id=$1),0)
+      + COALESCE((SELECT SUM(cash_delta) FROM machine_ops WHERE tenant_id=$1 AND NOT voided),0)
+      + COALESCE((SELECT SUM(cash_delta) FROM sales WHERE tenant_id=$1 AND NOT voided),0)
+      + COALESCE((SELECT SUM(cash_delta) FROM stock_in WHERE tenant_id=$1),0)
+      + COALESCE((SELECT COALESCE(SUM(paid),0) - COALESCE(SUM(cost) FILTER (WHERE status='delivered'),0) FROM repairs WHERE tenant_id=$1),0) AS cash,
+    (SELECT COALESCE(SUM(CASE kind WHEN 'debt' THEN amount ELSE -amount END),0) FROM debts WHERE tenant_id=$1) AS owed,
+    (SELECT COALESCE(SUM(i.amount-i.paid) FILTER (WHERE i.due_date < ${TODAY}),0) FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.tenant_id=$1) AS overdue,
+    (SELECT COALESCE(SUM(i.amount-i.paid),0) FROM plan_items i JOIN plans p ON p.id=i.plan_id WHERE p.tenant_id=$1) AS remaining,
+    (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM machines WHERE tenant_id=$1) AS machines_total,
+    (SELECT COUNT(*)::int FROM shortages WHERE tenant_id=$1 AND status<>'received') AS shortages_open,
+    (SELECT COUNT(*)::int FROM repairs WHERE tenant_id=$1 AND status<>'delivered') AS repairs_open,
+    (SELECT COUNT(*)::int FROM repairs WHERE tenant_id=$1 AND status='ready') AS repairs_ready,
+    (SELECT COUNT(*)::int FROM products WHERE tenant_id=$1 AND active AND stock<=min_stock AND min_stock>0) AS low_stock`, [req.user.tenant]);
   res.json({ extra: { machines_total: r.machines_total, shortages_open: r.shortages_open, repairs_open: r.repairs_open, repairs_ready: r.repairs_ready, low_stock: r.low_stock },
     today: { n: r.t_n, volume: r.t_volume, commission: r.t_commission }, wallets_total: r.wallets_total, cash: req.user.role === 'owner' ? r.cash : null,
     debts_owed: r.owed, installments: { overdue: r.overdue, remaining: r.remaining } });
 }));
 app.get('/api/report', auth, owner, h(async (req, res) => {
-  const s = req.user.shop;
+  const s = req.user.tenant;
   const range = req.query.range === 'month' ? 'month' : 'day';
   const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') ? req.query.date : null;
   const dayCond = date ? `${DAY} = $2::date` : `${DAY} = ${TODAY}`;
@@ -451,13 +464,13 @@ app.get('/api/report', auth, owner, h(async (req, res) => {
   // independent reads run in parallel on the pool (one round trip of latency instead of six)
   const [byType, [ex], byWallet, [mc], [sp], [rp]] = await Promise.all([
     db.query(`SELECT type, COUNT(*)::int AS n, COALESCE(SUM(amount),0) AS volume, COALESCE(SUM(commission),0) AS commission
-      FROM transactions WHERE shop_id=$1 AND NOT voided AND ${cond} GROUP BY type ORDER BY type`, params),
-    db.query(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE shop_id=$1 AND ${cond}`, params),
+      FROM transactions WHERE tenant_id=$1 AND NOT voided AND ${cond} GROUP BY type ORDER BY type`, params),
+    db.query(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE tenant_id=$1 AND ${cond}`, params),
     db.query(`SELECT w.name, COUNT(t.id)::int AS n, COALESCE(SUM(t.commission),0) AS commission
-      FROM transactions t JOIN wallets w ON w.id=t.wallet_id WHERE t.shop_id=$1 AND NOT t.voided AND ${cond.replace(/created_at/g, 't.created_at')} GROUP BY w.name ORDER BY commission DESC`, params),
-    db.query(`SELECT COALESCE(SUM(fee),0) AS v, COUNT(*)::int AS n FROM machine_ops WHERE shop_id=$1 AND NOT voided AND kind='service' AND ${cond}`, params),
-    db.query(`SELECT COALESCE(SUM((unit_price-unit_cost)*qty),0) AS v, COALESCE(SUM(total),0) AS revenue FROM sales WHERE shop_id=$1 AND NOT voided AND ${cond}`, params),
-    db.query(`SELECT COALESCE(SUM(price-cost),0) AS v, COUNT(*)::int AS n FROM repairs WHERE shop_id=$1 AND status='delivered' AND ${rc}`, params),
+      FROM transactions t JOIN wallets w ON w.id=t.wallet_id WHERE t.tenant_id=$1 AND NOT t.voided AND ${cond.replace(/created_at/g, 't.created_at')} GROUP BY w.name ORDER BY commission DESC`, params),
+    db.query(`SELECT COALESCE(SUM(fee),0) AS v, COUNT(*)::int AS n FROM machine_ops WHERE tenant_id=$1 AND NOT voided AND kind='service' AND ${cond}`, params),
+    db.query(`SELECT COALESCE(SUM((unit_price-unit_cost)*qty),0) AS v, COALESCE(SUM(total),0) AS revenue FROM sales WHERE tenant_id=$1 AND NOT voided AND ${cond}`, params),
+    db.query(`SELECT COALESCE(SUM(price-cost),0) AS v, COUNT(*)::int AS n FROM repairs WHERE tenant_id=$1 AND status='delivered' AND ${rc}`, params),
   ]);
   const walletCommission = byType.reduce((a, r) => a + r.commission, 0);
   const R = (n) => Math.round(n * 100) / 100;
@@ -468,9 +481,10 @@ app.get('/api/report', auth, owner, h(async (req, res) => {
 
 require('./extra')(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TODAY, cents, audit });
 require('./exports')(app, { db, auth, owner, h, audit });
+require('./admin')(app, { db, h, bad, str, num, HttpError, bcrypt, jwt, SECRET, log, hit, buckets, limiter, TZ, userCache });
 require('./restore')(app, { db, auth, owner, h, audit, bad, HttpError, hit, tooMany, bcrypt });
 app.get('/api/audit', auth, owner, h(async (req, res) => {
-  res.json(await db.query(`SELECT a.id, a.action, a.detail, a.created_at, u.name AS by FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.shop_id=$1 ORDER BY a.id DESC LIMIT 100`, [req.user.shop]));
+  res.json(await db.query(`SELECT a.id, a.action, a.detail, a.created_at, u.name AS by FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.tenant_id=$1 ORDER BY a.id DESC LIMIT 100`, [req.user.tenant]));
 }));
 // /healthz = liveness only (no DB call), so Render's frequent checks never wake Neon or burn its free compute hours.
 // /readyz = checks the database (use it by hand or from an uptime monitor).
@@ -494,6 +508,15 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'حصل خطأ في السيرفر' });
 });
 
+async function renameLegacy() {
+  // one-time wording change for databases created before the multi-tenant version: shops -> tenants, shop_id -> tenant_id.
+  // It checks the catalog first, so running it on every boot is a no-op after the first time, and a fresh database skips it.
+  const hasTable = async (n) => (await db.query(`SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name=$1`, [n])).length > 0;
+  if ((await hasTable('shops')) && !(await hasTable('tenants'))) await db.query('ALTER TABLE shops RENAME TO tenants');
+  const tables = (await db.query(`SELECT table_name FROM information_schema.columns WHERE table_schema='public' AND column_name='shop_id'`)).map((r) => r.table_name);
+  for (const t of tables) if (/^[a-z_][a-z0-9_]*$/.test(t)) await db.query(`ALTER TABLE "${t}" RENAME COLUMN shop_id TO tenant_id`);
+  if (tables.length) log('info', 'rename_legacy', { tables: tables.length });
+}
 async function migrate() {
   const stmts = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8').split(/;\s*\n/).filter((x) => x.trim());
   await db.tx(async (q) => {
@@ -503,6 +526,7 @@ async function migrate() {
   await db.query(`DELETE FROM idem_keys WHERE created_at < now() - interval '2 days'`);
 }
 async function start() {
+  await renameLegacy();
   await migrate();
   const port = process.env.PORT || 3000;
   const srv = app.listen(port, () => log('info', 'listening', { port, version: VERSION, commit: COMMIT }));

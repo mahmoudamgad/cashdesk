@@ -1,0 +1,128 @@
+// Super admin: one account that sits above every tenant. Its own table, its own login and its own token claim,
+// so a tenant token can never act as an admin and tenant code never touches these rows.
+// What he can do here: create a tenant with its owner account, set or extend the subscription, suspend/resume,
+// and reset a tenant owner's password. Nothing else - no reading or editing of tenant data.
+module.exports = function mount(app, { db, h, bad, str, num, HttpError, bcrypt, jwt, SECRET, log, hit, buckets, limiter, TZ, userCache }) {
+  const crypto = require('crypto');
+  const SETUP = process.env.SETUP_CODE || '';
+  const DUMMY = bcrypt.hashSync('not-a-real-admin-password', 10);
+  const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (Buffer.byteLength(pw) > 72) throw bad('كلمة السر طويلة جدا'); };
+  const genPw = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; return [...crypto.randomBytes(14)].map((b) => A[b % A.length]).join(''); };
+  const safeEq = (a, b) => { const A = Buffer.from(String(a)), B = Buffer.from(String(b)); return A.length === B.length && crypto.timingSafeEqual(A, B); };
+  const signAdmin = (a) => jwt.sign({ adm: a.id, role: 'admin' }, SECRET, { expiresIn: '8h', algorithm: 'HS256' });
+  const TODAY = `(now() AT TIME ZONE '${TZ}')::date`;
+  // the session cache holds each user for 15s; a suspend, renewal or reset must reach open sessions at once
+  const dropTenant = (id) => { if (userCache) for (const [k, v] of userCache) if (v && v.tenant_id === id) userCache.delete(k); };
+  const adminAuth = h(async (req, res, next) => {
+    const t = (req.headers.authorization || '').replace('Bearer ', '');
+    let p;
+    try { p = jwt.verify(t, SECRET, { algorithms: ['HS256'] }); } catch { throw new HttpError(401, 'سجل دخول من جديد'); }
+    if (!p.adm || p.role !== 'admin') throw new HttpError(403, 'مش مسموح');
+    const a = (await db.query('SELECT id, username, active FROM admins WHERE id=$1', [p.adm]))[0];
+    if (!a || !a.active) throw new HttpError(401, 'سجل دخول من جديد');
+    req.admin = a;
+    next();
+  });
+  // admin actions land in the same audit trail, tagged with the tenant they touched and the admin username
+  const alog = (req, action, tenantId, detail) => db.query('INSERT INTO audit_log(tenant_id,user_id,action,detail) VALUES($1,NULL,$2,$3)',
+    [tenantId || null, 'admin:' + action, JSON.stringify({ admin: req.admin && req.admin.username, ...(detail || {}) }).slice(0, 500)])
+    .catch((e) => log('error', 'audit', { msg: e.message }));
+  const monthsOk = (v, def) => { const n = Math.round(Number(v == null ? def : v)); if (!Number.isFinite(n) || n < 0 || n > 36) throw bad('المدة غير صحيحة'); return n; };
+  const uname = (v) => { const u = str(v, 'اسم المستخدم', 40).toLowerCase(); if (!/^[a-z0-9_.]+$/.test(u)) throw bad('اسم المستخدم حروف إنجليزي وأرقام فقط'); return u; };
+
+  app.get('/api/admin/status', h(async (req, res) => res.json({
+    bootstrapped: !!(await db.query('SELECT 1 FROM admins LIMIT 1')).length,
+    needs_code: !!SETUP,
+  })));
+
+  // first run only: create the super admin, gated by SETUP_CODE (required in production)
+  app.post('/api/admin/bootstrap', limiter, h(async (req, res) => {
+    if ((await db.query('SELECT 1 FROM admins LIMIT 1')).length) throw new HttpError(403, 'حساب الأدمن موجود بالفعل');
+    if (process.env.NODE_ENV === 'production' && !SETUP) throw new HttpError(403, 'السيرفر لسه متظبطش (SETUP_CODE)');
+    if (SETUP && !safeEq(String(req.body.setup_code || '').slice(0, 200), SETUP)) throw new HttpError(403, 'كود التفعيل غلط');
+    const u = uname(req.body.username), pw = String(req.body.password || '');
+    pwOk(pw);
+    const a = (await db.query('INSERT INTO admins(username,pass_hash) VALUES($1,$2) RETURNING id, username', [u, await bcrypt.hash(pw, 10)]))[0];
+    log('info', 'admin_bootstrap', { id: a.id });
+    res.json({ token: signAdmin(a), admin: { username: a.username } });
+  }));
+
+  app.post('/api/admin/login', limiter, h(async (req, res) => {
+    const u = String(req.body.username || '').replace(/[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g, '').toLowerCase().slice(0, 40);
+    const a = (await db.query('SELECT * FROM admins WHERE username=$1', [u]))[0];
+    const raw = String(req.body.password || '').slice(0, 200), clean = raw.replace(/[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g, '');
+    let ok = await bcrypt.compare(raw, a ? a.pass_hash : DUMMY);
+    if (!ok && clean !== raw && clean) ok = await bcrypt.compare(clean, a ? a.pass_hash : DUMMY);
+    if (!ok || !a || !a.active) { hit('adminfail:' + u + ':' + req.ip, 1e9, 15 * 60e3); throw new HttpError(401, 'بيانات الدخول غلط'); }
+    buckets.delete('adminfail:' + u + ':' + req.ip);
+    res.json({ token: signAdmin(a), admin: { username: a.username } });
+  }));
+
+  app.get('/api/admin/tenants', adminAuth, h(async (req, res) => {
+    res.json(await db.query(`SELECT t.id, t.name, t.status, t.subscription_end, t.created_at,
+        (t.subscription_end - ${TODAY}) AS days_left,
+        (SELECT u.name FROM users u WHERE u.tenant_id=t.id AND u.role='owner' ORDER BY u.id LIMIT 1) AS owner_name,
+        (SELECT u.username FROM users u WHERE u.tenant_id=t.id AND u.role='owner' ORDER BY u.id LIMIT 1) AS owner_username,
+        (SELECT COUNT(*)::int FROM users u WHERE u.tenant_id=t.id) AS users_n,
+        (SELECT COUNT(*)::int FROM wallets w WHERE w.tenant_id=t.id) AS wallets_n,
+        (SELECT COUNT(*)::int FROM transactions x WHERE x.tenant_id=t.id AND x.created_at >= date_trunc('month', now() AT TIME ZONE '${TZ}')) AS tx_month
+      FROM tenants t ORDER BY t.id DESC`));
+  }));
+
+  // create a tenant + its owner account. The password is generated here and shown once; only the hash is stored.
+  app.post('/api/admin/tenants', adminAuth, h(async (req, res) => {
+    const b = req.body || {};
+    const name = str(b.name, 'اسم المحل', 120);
+    const ownerName = str(b.owner_name, 'اسم صاحب المحل', 80);
+    const username = uname(b.owner_username);
+    const months = monthsOk(b.months, 1);
+    const given = b.password ? String(b.password) : '';
+    if (given) pwOk(given);
+    const password = given || genPw();
+    if ((await db.query('SELECT 1 FROM users WHERE username=$1', [username])).length) throw bad('اسم المستخدم مستخدم قبل كده');
+    const hash = await bcrypt.hash(password, 10);
+    const out = await db.tx(async (q) => {
+      const t = (await q(`INSERT INTO tenants(name, subscription_end) VALUES($1,
+          CASE WHEN $2::int > 0 THEN (${TODAY} + ($2::int * interval '1 month'))::date ELSE NULL END) RETURNING id, subscription_end`, [name, months]))[0];
+      const u = (await q(`INSERT INTO users(tenant_id,name,username,pass_hash,role) VALUES($1,$2,$3,$4,'owner') RETURNING id, username`, [t.id, ownerName, username, hash]))[0];
+      return { id: t.id, subscription_end: t.subscription_end, username: u.username };
+    });
+    alog(req, 'tenant_create', out.id, { months });
+    res.json({ id: out.id, username: out.username, password, months, subscription_end: out.subscription_end });
+  }));
+
+  // extend from the later of today and the current end, so a late renewal never eats paid days
+  app.post('/api/admin/tenants/:id/extend', adminAuth, h(async (req, res) => {
+    const months = monthsOk(req.body && req.body.months, 1);
+    if (!months) throw bad('المدة غير صحيحة');
+    const r = (await db.query(`UPDATE tenants SET subscription_end =
+        (GREATEST(COALESCE(subscription_end, ${TODAY}), ${TODAY}) + ($2::int * interval '1 month'))::date
+        WHERE id=$1 RETURNING id, subscription_end`, [+req.params.id, months]))[0];
+    if (!r) throw new HttpError(404, 'المحل مش موجود');
+    dropTenant(r.id);
+    alog(req, 'tenant_extend', r.id, { months });
+    res.json({ id: r.id, subscription_end: r.subscription_end, months });
+  }));
+
+  app.post('/api/admin/tenants/:id/status', adminAuth, h(async (req, res) => {
+    const suspended = !!(req.body && req.body.suspended);
+    const r = (await db.query('UPDATE tenants SET status=$2 WHERE id=$1 RETURNING id, status', [+req.params.id, suspended ? 'suspended' : 'active']))[0];
+    if (!r) throw new HttpError(404, 'المحل مش موجود');
+    dropTenant(r.id);
+    alog(req, 'tenant_status', r.id, { status: r.status });
+    res.json({ id: r.id, status: r.status });
+  }));
+
+  // hand the shop owner a fresh password (shown once); bumping pw_ver logs their old sessions out
+  app.post('/api/admin/tenants/:id/owner-password', adminAuth, h(async (req, res) => {
+    const o = (await db.query(`SELECT id, username FROM users WHERE tenant_id=$1 AND role='owner' ORDER BY id LIMIT 1`, [+req.params.id]))[0];
+    if (!o) throw new HttpError(404, 'مالك المحل مش موجود');
+    const password = genPw();
+    await db.query('UPDATE users SET pass_hash=$1, pw_ver=pw_ver+1 WHERE id=$2', [await bcrypt.hash(password, 10), o.id]);
+    dropTenant(+req.params.id);
+    alog(req, 'owner_password', +req.params.id, { username: o.username });
+    res.json({ username: o.username, password });
+  }));
+
+  app.get('/api/admin/me', adminAuth, h(async (req, res) => res.json({ admin: req.admin })));
+};

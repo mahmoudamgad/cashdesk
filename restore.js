@@ -67,25 +67,25 @@ module.exports = function mount(app, { db, auth, owner, h, audit, bad, HttpError
     const counts = {};
     await db.tx(async (q) => {
       await q('SELECT pg_advisory_xact_lock(727003)');
-      const shop = req.user.shop;
+      const shop = req.user.tenant;
       let has = false;
       for (const t of ['wallets', 'transactions', 'customers', 'machines', 'products', 'expenses', 'repairs', 'shortages']) {
-        if ((await q(`SELECT 1 FROM ${t} WHERE shop_id=$1 LIMIT 1`, [shop])).length) { has = true; break; }
+        if ((await q(`SELECT 1 FROM ${t} WHERE tenant_id=$1 LIMIT 1`, [shop])).length) { has = true; break; }
       }
       if (has && !confirm) throw new HttpError(409, 'المحل فيه بيانات. الاستعادة هتمسحها وتحط النسخة مكانها. أكد الاستعادة لو متأكد', 'confirm');
       if (has) {
         for (const t of WIPE) {
-          if (t === 'plan_items') await q('DELETE FROM plan_items WHERE plan_id IN (SELECT id FROM plans WHERE shop_id=$1)', [shop]);
-          else await q(`DELETE FROM ${t} WHERE shop_id=$1`, [shop]);
+          if (t === 'plan_items') await q('DELETE FROM plan_items WHERE plan_id IN (SELECT id FROM plans WHERE tenant_id=$1)', [shop]);
+          else await q(`DELETE FROM ${t} WHERE tenant_id=$1`, [shop]);
         }
       }
-      await q('UPDATE shops SET name=$1, opening_cash=$2 WHERE id=$3', [b.shop.name, b.shop.opening_cash, shop]);
+      await q('UPDATE tenants SET name=$1, opening_cash=$2 WHERE id=$3', [b.shop.name, b.shop.opening_cash, shop]);
       const map = {};
       for (const t of ORDER) {
         const spec = SPEC[t]; map[t] = new Map(); counts[t] = 0;
         const rows = b[t] || [];
         const names = [...Object.keys(spec.cols), ...Object.keys(spec.fk || {})];
-        if (!spec.noShop) names.push('shop_id');
+        if (!spec.noShop) names.push('tenant_id');
         if (spec.user) names.push('user_id');
         for (let i = 0; i < rows.length; i += 400) {
           const chunk = rows.slice(i, i + 400), vals = [], tuples = [];

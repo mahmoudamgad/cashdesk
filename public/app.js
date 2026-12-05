@@ -38,7 +38,7 @@ async function api(method, path, body) {
       if ([502, 503, 504].includes(r.status) && i < tries) { await sleepMs(3000); continue; }
       const j = await r.json().catch(() => ({}));
       if (r.status === 401 && state.token) { logout(); throw Object.assign(new Error(j.error || 'سجل دخول'), { status: 401 }); }
-      if (!r.ok) { const e = new Error(j.error || 'حصل خطأ'); e.code = j.code; e.status = r.status; throw e; }
+      if (!r.ok) { const e = new Error(j.error || 'حصل خطأ'); e.code = j.code; e.status = r.status; if (j.code === 'expired' || j.code === 'suspended') blocked(e.message); throw e; }
       return j;
     }
   } finally { wake(false); }
@@ -51,6 +51,13 @@ async function download(path, name) {
 }
 function toast(m, err) { const t = $('#toast'); t.textContent = m; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2800); }
 function logout() { localStorage.removeItem('cd_token'); state.token = null; state.me = null; render(); }
+// the tenant's subscription ran out or the shop was suspended: one clear screen instead of a toast
+function blocked(msg) {
+  $('#app').innerHTML = `<div class="auth"><h1>💸 دفتر الكاش</h1><div class="card" style="margin-top:18px"><b>${esc(msg)}</b>
+    <div class="hint">لو الاشتراك اتجدد، سجل خروج وادخل تاني.</div>
+    <div style="margin-top:14px"><button class="btn" id="blout">تسجيل خروج</button></div></div></div>`;
+  $('#blout').onclick = logout;
+}
 const isOwner = () => state.me && state.me.user.role === 'owner';
 function sheet(html) { const s = $('#sheet'); s.innerHTML = `<div class="sheet">${html}</div>`; s.hidden = false; s.onclick = (e) => { if (e.target === s) closeSheet(); }; }
 function closeSheet() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; }
@@ -110,6 +117,7 @@ async function homeView() {
     ${d.cash != null ? `<div class="kv"><span>رصيد الدرج (كاش)</span><b>${money(d.cash)} ج</b></div>${d.cash < 0 ? '<div class="hint neg">⚠️ الدرج بالسالب. راجع الرصيد الافتتاحي في الإعدادات أو الجرد الفعلي.</div>' : ''}` : ''}</div>
   <div class="grid2" style="margin-bottom:14px"><div class="stat"><span>عمليات اليوم</span><b>${d.today.n}</b></div><div class="stat"><span>عمولة اليوم</span><b class="pos">${money(d.today.commission)}</b></div>
   <div class="stat"><span>ديون العملاء</span><b>${money(d.debts_owed)}</b></div><div class="stat"><span>أقساط متأخرة</span><b class="${d.installments.overdue > 0 ? 'neg' : ''}">${money(d.installments.overdue)}</b></div></div></div>
+  ${isOwner() && state.me.shop && state.me.shop.days_left != null && state.me.shop.days_left <= 7 && state.me.shop.days_left >= 0 ? `<div class="warnbox">اشتراك المحل بينتهي بعد ${state.me.shop.days_left} يوم. كلم صاحب التطبيق للتجديد.</div>` : ''}
   <div class="shortcuts">${[['machines', '🖨️', 'الماكينات', d.extra.machines_total ? money(d.extra.machines_total) + ' ج' : ''], ['sales', '🛍️', 'المبيعات', d.extra.low_stock ? d.extra.low_stock + ' ناقص' : ''], ['repairs', '🔧', 'الصيانة', d.extra.repairs_ready ? d.extra.repairs_ready + ' جاهز' : d.extra.repairs_open ? d.extra.repairs_open + ' مفتوح' : ''], ['shortages', '📋', 'النواقص', d.extra.shortages_open ? d.extra.shortages_open + ' صنف' : ''], ['sms', '💬', 'رسالة SMS', '']].map(([k, i, l, n]) => `<a data-go="${k}"><span>${i}</span><b>${l}</b><small>${n}</small></a>`).join('')}</div>
   <h2>آخر العمليات</h2><div class="list">${txList(tx) || '<div class="empty">لسه مفيش عمليات. اضغط ＋ لتسجيل أول عملية.</div>'}</div>`;
   bindVoid(); bindGo();
@@ -236,7 +244,10 @@ async function planSheet(id) {
 // ---------- more ----------
 async function moreView() {
   const o = isOwner();
-  $('#view').innerHTML = `<div class="pad"><h2 style="margin:8px 0 12px">المزيد</h2></div><div class="list">
+  const sub = state.me.shop || {};
+  const until = sub.subscription_end ? String(sub.subscription_end).slice(0, 10) : null;
+  const subCard = o && until ? `<div class="pad" style="padding-top:0;padding-bottom:0"><div class="card"><div class="kv"><span>اشتراك المحل لحد</span><b>${esc(until)}</b></div><div class="kv"><span>باقي</span><b class="${(sub.days_left ?? 99) <= 7 ? 'neg' : 'pos'}">${sub.days_left} يوم</b></div></div></div>` : '';
+  $('#view').innerHTML = `<div class="pad"><h2 style="margin:8px 0 12px">المزيد</h2></div>${subCard}<div class="list">
  ${[['machines', '🖨️', 'ماكينات الدفع (فوري / أمان / مصاري)', 'شحن الرصيد والخدمات والعمولات'], ['sales', '🛍️', 'المنتجات والمبيعات', 'مخزون، بيع كاش وآجل'], ['repairs', '🔧', 'الصيانة', 'استلام وتسليم الأجهزة'], ['shortages', '📋', 'النواقص والطلبيات', 'اللي ناقص واللي اتطلب'], ['sms', '💬', 'قراءة رسالة SMS', 'الصق رسالة المحفظة وسجلها']].map(([k, i, t, sm]) => `<div class="item" data-go="${k}" style="cursor:pointer"><div class="ico">${i}</div><div class="t"><b>${t}</b><small>${sm}</small></div></div>`).join('')}
   <div class="item" data-m="expenses" style="cursor:pointer"><div class="ico">🧾</div><div class="t"><b>المصروفات</b><small>سجل مصروفات المحل</small></div></div>
   ${o ? `<div class="item" data-m="report" style="cursor:pointer"><div class="ico">📊</div><div class="t"><b>التقارير والأرباح</b><small>يومي وشهري</small></div></div>
