@@ -1,8 +1,10 @@
-// Admin panel logic: bootstrap the super admin once, then create tenants, extend subscriptions, suspend, reset passwords.
+// Admin panel: shops first, then one shop's details. Search + status filter, add in a sheet,
+// and the same actions as before (extend, suspend/resume, owner password) reachable from the shop screen.
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let token = localStorage.getItem('cd_admin') || '';
 let busy = false;
+const state = { list: [], filter: 'all', q: '', open: null };
 
 function toast(m, err) {
   const t = $('#msg'); t.textContent = m; t.className = err ? 'err' : ''; t.hidden = false;
@@ -26,81 +28,193 @@ async function act(fn, okMsg) {
 }
 function show(which) {
   ['boot', 'login', 'recover', 'panel'].forEach((k) => { $('#' + k).hidden = k !== which; });
-  $('#out').hidden = which !== 'panel';
-  $('#chpw').hidden = which !== 'panel';
-  if (which !== 'panel') $('#chpwbox').hidden = true;
+  if (which !== 'panel') { closeSheet('#newbox'); closeSheet('#chpwbox'); closeSheet('#credsbox'); }
 }
 
-function creds(title, username, password) {
-  const box = document.createElement('div');
-  box.className = 'card';
-  box.id = 'creds';
-  box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><b>بيانات دخول ${esc(title)}</b>
-      <a style="color:#d64550;cursor:pointer" id="credsx">إغلاق</a></div>
-    <div class="muted" style="margin:6px 0 10px">تظهر مرة واحدة بس. ابعتهم لصاحب المحل، وهو يقدر يغيرها بعدين من "حسابي".</div>
-    <div class="cred">المستخدم: ${esc(username)}<br>كلمة السر: ${esc(password)}</div>
-    <div style="margin-top:10px"><button class="btn sec sm" id="credsc">نسخ</button></div>`;
-  const old = $('#creds'); if (old) old.remove();
-  $('#list').prepend(box);
-  $('#credsx').onclick = () => box.remove();
-  $('#credsc').onclick = () => act(async () => {
-    const text = `المستخدم: ${username}\nكلمة السر: ${password}`;
-    try { await navigator.clipboard.writeText(text); toast('اتنسخ'); }
-    catch { toast('النسخ مش مسموح، انسخ بالإيد', true); }
-  });
-}
+/* ---- sheets ---- */
+function openSheet(sel) { $(sel).hidden = false; }
+function closeSheet(sel) { $(sel).hidden = true; }
+document.querySelectorAll('.modal').forEach((m) => {
+  m.addEventListener('click', (e) => { if (e.target === m) m.hidden = true; });
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  document.querySelectorAll('.modal:not([hidden])').forEach((m) => (m.hidden = true));
+});
 
-async function load() {
-  const ts = await api('GET', '/tenants');
-  $('#list').innerHTML = ts.length
-    ? ts.map(card).join('')
-    : '<div class="card muted">مفيش محلات لسه. ضيف أول محل من الفورم اللي فوق.</div>';
-  ts.forEach((t) => {
-    document.querySelectorAll(`[data-ext="${t.id}"]`).forEach((b) => (b.onclick = () => act(async () => {
-      await api('POST', `/tenants/${t.id}/extend`, { months: +b.dataset.m });
-      await load(); toast('اتجدد');
-    })));
-    const sb = document.querySelector(`[data-sus="${t.id}"]`);
-    if (sb) sb.onclick = () => act(async () => {
-      await api('POST', `/tenants/${t.id}/status`, { suspended: t.status !== 'suspended' });
-      await load(); toast('اتغيرت الحالة');
-    });
-    const pw = document.querySelector(`[data-pw="${t.id}"]`);
-    if (pw) pw.onclick = () => act(async () => {
-      const r = await api('POST', `/tenants/${t.id}/owner-password`);
-      creds(t.name, r.username, r.password);
-    });
-  });
-}
-
+/* ---- shops ---- */
+const statusOf = (t) => (t.status === 'suspended' ? 'stopped' : t.days_left == null ? 'open' : t.days_left < 0 ? 'expired' : 'open');
+const STATUS = {
+  open: { cls: 'ok', label: 'مفتوح' },
+  stopped: { cls: 'bad', label: 'موقوف' },
+  expired: { cls: 'bad', label: 'منتهي' },
+};
 // dd/mm/yyyy, the way the shop owners read a date
 function dmy(v) {
   if (!v) return 'بدون تاريخ';
   const p = String(v).slice(0, 10).split('-');
   return p.length === 3 ? `${+p[2]}/${+p[1]}/${p[0]}` : String(v);
 }
-function card(t) {
+function pill(t) {
+  const s = STATUS[statusOf(t)];
+  if (t.status === 'suspended') return `<span class="pill ${s.cls}">${s.label}</span>`;
   const d = t.days_left;
-  const pill = t.status === 'suspended' ? '<span class="pill bad">موقوف</span>'
-    : d == null ? '<span class="pill ok">مفتوح</span>'
-      : d < 0 ? '<span class="pill bad">منتهي</span>'
-        : d <= 7 ? `<span class="pill amb">باقي ${d} يوم</span>` : `<span class="pill ok">باقي ${d} يوم</span>`;
-  const until = dmy(t.subscription_end);
-  return `<div class="tcard"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-      <h3>${esc(t.name)}</h3>${pill}</div>
-    <div class="meta">صاحب المحل: ${esc(t.owner_name || '—')} <span class="muted">(${esc(t.owner_username || '—')})</span><br>
-      الاشتراك لحد: ${esc(until)}<br>
-      ${t.users_n} مستخدم · ${t.wallets_n} محفظة · ${t.tx_month} عملية الشهر ده</div>
-    <div class="acts">
-      <button class="btn sec sm" data-ext="${t.id}" data-m="1">+شهر</button>
-      <button class="btn sec sm" data-ext="${t.id}" data-m="3">+3 شهور</button>
-      <button class="btn sec sm" data-ext="${t.id}" data-m="6">+6 شهور</button>
-      <button class="btn sec sm" data-ext="${t.id}" data-m="12">+سنة</button>
-      <button class="btn ${t.status === 'suspended' ? 'sec' : 'red'} sm" data-sus="${t.id}">${t.status === 'suspended' ? 'تفعيل' : 'إيقاف'}</button>
-      <button class="btn sec sm" data-pw="${t.id}">كلمة سر المالك</button>
-    </div></div>`;
+  if (d == null) return '<span class="pill ok">مفتوح</span>';
+  if (d < 0) return `<span class="pill bad">منتهي من ${Math.abs(d)} يوم</span>`;
+  if (d <= 7) return `<span class="pill amb">باقي ${d} يوم</span>`;
+  return `<span class="pill ok">باقي ${d} يوم</span>`;
+}
+function bar(t) {
+  if (!t.subscription_end) return '';
+  const start = t.created_at ? new Date(t.created_at).getTime() : null;
+  const end = new Date(String(t.subscription_end).slice(0, 10) + 'T23:59:59').getTime();
+  if (!start || !(end > start)) return '';
+  let pct = Math.max(0, Math.min(100, Math.round(((Date.now() - start) / (end - start)) * 100)));
+  if (pct > 0 && pct < 4) pct = 4;
+  const cls = t.status === 'suspended' || t.days_left < 0 ? 'bad' : t.days_left <= 7 ? 'amb' : '';
+  return `<div class="bar-l"><i class="${cls}" style="width:${pct}%"></i></div>`;
+}
+function card(t) {
+  return `<button class="shop" data-id="${t.id}" aria-label="فتح ${esc(t.name)}">
+    <div class="top"><div><h3>${esc(t.name)}</h3>
+      <div class="owner">${esc(t.owner_name || '—')} <span class="muted">· ${esc(t.owner_username || '—')}</span></div></div>
+      ${pill(t)}</div>
+    ${bar(t)}
+    <div class="sub"><span>الاشتراك لحد ${esc(dmy(t.subscription_end))}</span></div>
+    <div class="stats">
+      <div><b>${t.users_n}</b><span>مستخدم</span></div>
+      <div><b>${t.wallets_n}</b><span>محفظة</span></div>
+      <div><b>${t.tx_month}</b><span>عملية الشهر ده</span></div>
+      <div class="go">‹</div>
+    </div></button>`;
+}
+function matches(t) {
+  const q = state.q.trim().toLowerCase();
+  if (!q) return true;
+  return String(t.name || '').toLowerCase().includes(q) || String(t.owner_name || '').toLowerCase().includes(q);
+}
+function render() {
+  const counts = { all: state.list.length, open: 0, stopped: 0, expired: 0 };
+  state.list.forEach((t) => counts[statusOf(t)]++);
+  ['all', 'open', 'stopped', 'expired'].forEach((k) => { const el = $('#c-' + k); if (el) el.textContent = counts[k]; });
+  const rows = state.list.filter((t) => (state.filter === 'all' || statusOf(t) === state.filter) && matches(t));
+  $('#list').innerHTML = rows.map(card).join('');
+  $('#list').querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => openShop(+b.dataset.id)));
+  const empty = $('#empty');
+  empty.hidden = rows.length > 0;
+  if (!state.list.length) {
+    empty.innerHTML = '<b>مفيش محلات لسه</b>ضيف أول محل من زر «إضافة جديد» فوق.';
+  } else if (!rows.length) {
+    empty.innerHTML = '<b>مفيش نتائج</b>جرب اسم تاني أو غيّر الفلتر.';
+  }
+}
+async function load() {
+  state.list = await api('GET', '/tenants');
+  render();
+  if (state.open) {
+    const t = state.list.find((x) => x.id === state.open);
+    if (t) return openShop(t.id, true);
+    closeShop();
+  }
 }
 
+/* ---- one shop ---- */
+function closeShop() {
+  state.open = null;
+  $('#detail').hidden = true;
+  $('#listview').hidden = false;
+  if (location.hash) history.replaceState(null, '', location.pathname);
+}
+function openShop(id, keep) {
+  const t = state.list.find((x) => x.id === id);
+  if (!t) return;
+  state.open = id;
+  if (!keep && location.hash !== '#t=' + id) history.replaceState(null, '', '#t=' + id);
+  $('#listview').hidden = true;
+  $('#detail').hidden = false;
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  $('#dhead').innerHTML = `<div class="dhead"><div><h2>${esc(t.name)}</h2>
+      <div class="sub">${esc(t.owner_name || '—')} · ${esc(t.owner_username || '—')}</div></div>${pill(t)}</div>
+    ${bar(t)}`;
+
+  const rows = [
+    ['صاحب المحل', t.owner_name || '—'],
+    ['اسم المستخدم', t.owner_username || '—'],
+    ['الاشتراك لحد', dmy(t.subscription_end)],
+    ['الحالة', STATUS[statusOf(t)].label],
+    ['عدد المستخدمين', t.users_n],
+    ['المحافظ', t.wallets_n],
+    ['عمليات الشهر ده', t.tx_month],
+    ['تاريخ الإنشاء', t.created_at ? dmy(String(t.created_at).slice(0, 10)) : '—'],
+  ];
+  $('#ddata').innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('');
+
+  const plus = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+  $('#dsub').innerHTML = [['1', 'شهر'], ['3', '3 شهور'], ['6', '6 شهور'], ['12', 'سنة']]
+    .map(([m, l]) => `<button class="btn soft sm" data-ext="${t.id}" data-m="${m}">${plus}${l}</button>`).join('');
+  $('#dsub').querySelectorAll('[data-ext]').forEach((b) => (b.onclick = () => extend(+b.dataset.ext, +b.dataset.m)));
+  $('#dsubnote').textContent = t.subscription_end
+    ? (t.days_left < 0 ? `الاشتراك منتهي من ${Math.abs(t.days_left)} يوم. التجديد بيبدأ من النهارده.`
+      : `باقي ${t.days_left} يوم. التجديد بيزيد على آخر تاريخ، مش من النهارده.`)
+    : 'المحل مفتوح بدون تاريخ انتهاء.';
+
+  $('#dadmin').innerHTML = `
+    <button class="btn ${t.status === 'suspended' ? 'soft' : 'danger'} sm" data-sus="${t.id}">${t.status === 'suspended' ? 'تفعيل المحل' : 'إيقاف المحل'}</button>
+    <button class="btn ghost sm" data-pw="${t.id}">كلمة سر المالك</button>`;
+  $('#dadmin').querySelector('[data-sus]').onclick = () => toggleStatus(t);
+  $('#dadmin').querySelector('[data-pw]').onclick = () => ownerPw(t);
+}
+function extend(id, months) {
+  return act(async () => {
+    await api('POST', `/tenants/${id}/extend`, { months });
+    await load(); toast('اتجدد');
+  });
+}
+function toggleStatus(t) {
+  const suspending = t.status !== 'suspended';
+  if (suspending && !confirm(`إيقاف ${t.name}؟ المستخدمين مش هيقدروا يدخلوا لحد ما ترجعه.`)) return;
+  return act(async () => {
+    await api('POST', `/tenants/${t.id}/status`, { suspended: suspending });
+    await load(); toast(suspending ? 'اتوقف' : 'اتفعّل');
+  });
+}
+function ownerPw(t) {
+  return act(async () => {
+    const r = await api('POST', `/tenants/${t.id}/owner-password`);
+    creds(t.name, r.username, r.password);
+  });
+}
+
+/* ---- one-time credentials ---- */
+function creds(title, username, password) {
+  $('#credstitle').textContent = `بيانات دخول ${title}`;
+  $('#credsval').innerHTML = `<div class="credrow"><span>المستخدم</span><b>${esc(username)}</b></div>
+    <div class="credrow"><span>كلمة السر</span><b>${esc(password)}</b></div>`;
+  $('#credsc').onclick = async () => {
+    try { await navigator.clipboard.writeText(`المستخدم: ${username}\nكلمة السر: ${password}`); toast('اتنسخ'); }
+    catch { toast('النسخ مش مسموح، انسخ بالإيد', true); }
+  };
+  openSheet('#credsbox');
+}
+
+/* ---- create ---- */
+function openNew() {
+  $('#tn').value = ''; $('#to').value = ''; $('#tu').value = ''; $('#tp').value = ''; $('#tm').value = '1';
+  openSheet('#newbox');
+  setTimeout(() => $('#tn').focus(), 60);
+}
+$('#add').onclick = openNew;
+$('#newx').onclick = () => closeSheet('#newbox');
+$('#tgo').onclick = () => act(async () => {
+  const body = { name: $('#tn').value, owner_name: $('#to').value, owner_username: $('#tu').value, months: +$('#tm').value, password: $('#tp').value || undefined };
+  const r = await api('POST', '/tenants', body);
+  closeSheet('#newbox');
+  await load();
+  creds(body.name, r.username, r.password);
+});
+
+/* ---- auth ---- */
 async function start() {
   let st = { bootstrapped: true, needs_code: true };
   try { st = await (await fetch('/api/admin/status')).json(); } catch { }
@@ -109,7 +223,6 @@ async function start() {
   if (!token) return show('login');
   try { await api('GET', '/me'); show('panel'); await load(); } catch { show('login'); }
 }
-
 $('#bgo').onclick = () => act(async () => {
   const r = await fetch('/api/admin/bootstrap', {
     method: 'POST', headers: { 'content-type': 'application/json' },
@@ -121,30 +234,30 @@ $('#bgo').onclick = () => act(async () => {
   show('panel'); await load(); toast('اتعمل حساب الأدمن');
 });
 $('#lgo').onclick = () => act(async () => {
-  const j = await (async () => {
-    const r = await fetch('/api/admin/login', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ username: $('#lu').value, password: $('#lp').value }),
-    });
-    const b = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(b.error || 'بيانات الدخول غلط');
-    return b;
-  })();
-  token = j.token; localStorage.setItem('cd_admin', token);
+  const r = await fetch('/api/admin/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: $('#lu').value, password: $('#lp').value }),
+  });
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(b.error || 'بيانات الدخول غلط');
+  token = b.token; localStorage.setItem('cd_admin', token);
   show('panel'); await load();
 });
-$('#tgo').onclick = () => act(async () => {
-  const body = { name: $('#tn').value, owner_name: $('#to').value, owner_username: $('#tu').value, months: +$('#tm').value, password: $('#tp').value || undefined };
-  const r = await api('POST', '/tenants', body);
-  $('#tn').value = ''; $('#to').value = ''; $('#tu').value = ''; $('#tp').value = '';
-  await load();
-  creds(body.name, r.username, r.password);
-});
-$('#out').onclick = () => { token = ''; localStorage.removeItem('cd_admin'); show('login'); };
+$('#out').onclick = () => { token = ''; localStorage.removeItem('cd_admin'); closeShop(); show('login'); };
 $('#forgot').onclick = () => show('recover');
 $('#backlogin').onclick = () => show('login');
-$('#chpw').onclick = () => { $('#chpwbox').hidden = false; $('#co').focus(); };
-$('#chpwx').onclick = () => { $('#chpwbox').hidden = true; $('#co').value = ''; $('#cn').value = ''; $('#cn2').value = ''; };
+$('#back').onclick = closeShop;
+$('#q').addEventListener('input', (e) => { state.q = e.target.value; render(); });
+$('#chips').addEventListener('click', (e) => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  state.filter = b.dataset.f;
+  $('#chips').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === b));
+  render();
+});
+
+/* ---- my password ---- */
+$('#chpw').onclick = () => { openSheet('#chpwbox'); $('#co').value = ''; $('#cn').value = ''; $('#cn2').value = ''; setTimeout(() => $('#co').focus(), 60); };
+$('#chpwx').onclick = () => closeSheet('#chpwbox');
 // the signed-in admin changes their own password; the server logs every other session out
 $('#cgo').onclick = () => act(async () => {
   const pw = $('#cn').value;
@@ -152,8 +265,7 @@ $('#cgo').onclick = () => act(async () => {
   if (pw !== $('#cn2').value) throw new Error('تأكيد الباسورد مش مطابق');
   const r = await api('POST', '/password', { old_password: $('#co').value, password: pw });
   token = r.token; localStorage.setItem('cd_admin', token);
-  $('#co').value = ''; $('#cn').value = ''; $('#cn2').value = '';
-  $('#chpwbox').hidden = true;
+  closeSheet('#chpwbox');
   toast('اتغير الباسورد');
 });
 // locked out: the server's SETUP_CODE sets a new password
@@ -161,19 +273,18 @@ $('#rgo').onclick = () => act(async () => {
   const pw = $('#rp').value;
   if (pw.length < 8) throw new Error('الباسورد الجديد 8 حروف على الأقل');
   if (pw !== $('#rp2').value) throw new Error('تأكيد الباسورد مش مطابق');
-  const j = await (async () => {
-    const r = await fetch('/api/admin/recover', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ username: $('#ru').value, setup_code: $('#rc').value, password: pw }),
-    });
-    const b = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(b.error || 'حصل خطأ');
-    return b;
-  })();
-  $('#lp').value = pw; $('#lu').value = j.username || $('#ru').value;
+  const r = await fetch('/api/admin/recover', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: $('#ru').value, setup_code: $('#rc').value, password: pw }),
+  });
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(b.error || 'حصل خطأ');
+  $('#lp').value = pw; $('#lu').value = b.username || $('#ru').value;
   $('#rp').value = ''; $('#rp2').value = ''; $('#rc').value = '';
   show('login');
   toast('اتغير الباسورد، ادخل بيه دلوقتي');
 });
 $('#lp').onkeydown = (e) => { if (e.key === 'Enter') $('#lgo').click(); };
+$('#credsx').onclick = () => closeSheet('#credsbox');
+
 start();
