@@ -24,12 +24,7 @@
 
         </activity>
 
-        <!-- FCM hands new tokens and foreground messages to this service -->
-        <service android:name=".PushMessagingService" android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
+        <!-- FCM is handled by the @capacitor/push-notifications plugin, which declares its own service -->
         <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="cashdesk" />
         <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@mipmap/ic_launcher_foreground" />
 
