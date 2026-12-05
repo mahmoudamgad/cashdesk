@@ -101,7 +101,8 @@ const api = async (m, p, body, t) => {
     const rep = (await api('GET', '/api/report', null, ownerA)).j;
     assert(Array.isArray(rep.by_staff), 'report has by_staff');
     const row = rep.by_staff.find((x) => x.name === 'موظف أول');
-    assert(row && row.n === 1 && Number(row.commission) === 10, 'staff commission row');
+    // two operations: their own wallet (commission 10) and the shared wallet (no commission)
+    assert(row && row.n === 2 && Number(row.commission) === 10, 'staff commission row: ' + JSON.stringify(row));
 
     // export carries the assignee, restore still accepts the file
     const ex = await fetch(B + '/api/export/full.json', { headers: { authorization: 'Bearer ' + ownerA } }).then((x) => x.json());
