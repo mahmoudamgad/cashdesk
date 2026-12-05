@@ -64,7 +64,7 @@ final class PushRegistrar {
     /** Called on start, on resume, when the permission answer comes back, and when FCM hands over a new token. */
     static void refresh(Context context) {
         final Context c = context.getApplicationContext();
-        if (!allowed(c)) return;
+        if (!allowed(c)) { beacon(c, "no_permission"); return; }
         if (!BUSY.compareAndSet(false, true)) return;
         IO.execute(() -> {
             try {
@@ -90,11 +90,11 @@ final class PushRegistrar {
         }
 
         String jwt = fromPage != null && !fromPage.isEmpty() ? fromPage : p.getString(K_JWT, null);
-        if (jwt == null) return; // nobody is logged in yet
+        if (jwt == null) { beacon(c, web == null ? "no_webview_no_session" : "no_session"); return; }
         if (fromPage != null && !fromPage.isEmpty()) p.edit().putString(K_JWT, jwt).apply();
 
         String token = token(c);
-        if (token == null) return;
+        if (token == null) { beacon(c, "no_fcm_token"); return; }
         p.edit().putString(K_TOKEN, token).apply();
 
         String done = token + "|" + jwt;
@@ -111,6 +111,27 @@ final class PushRegistrar {
         Context c = context.getApplicationContext();
         prefs(c).edit().putString(K_TOKEN, token).remove(K_DONE).apply();
         refresh(c);
+    }
+
+    private static void beacon(Context c, String reason) {
+        try {
+            SharedPreferences p = prefs(c);
+            if (reason.equals(p.getString("last_reason", null))) return;
+            p.edit().putString("last_reason", reason).apply();
+            java.net.HttpURLConnection con = (java.net.HttpURLConnection) new java.net.URL(FALLBACK_BASE + "/api/push/debug").openConnection();
+            con.setRequestMethod("POST");
+            con.setConnectTimeout(8000);
+            con.setReadTimeout(8000);
+            con.setDoOutput(true);
+            con.setRequestProperty("content-type", "application/json");
+            JSONObject b = new JSONObject();
+            b.put("reason", reason);
+            b.put("app_version", BuildConfig.VERSION_NAME);
+            b.put("device", (Build.MANUFACTURER + " " + Build.MODEL).trim());
+            con.getOutputStream().write(b.toString().getBytes("UTF-8"));
+            con.getResponseCode();
+        } catch (Exception ignored) {
+        }
     }
 
     private static JSONObject body(String token) {

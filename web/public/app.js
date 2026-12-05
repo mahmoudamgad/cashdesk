@@ -7,6 +7,15 @@ const ftime = (d) => new Date(d).toLocaleTimeString('ar-EG-u-nu-latn', { hour: '
 const TYPES = { withdraw: ['سحب', '⬇️'], deposit: ['إيداع', '⬆️'], transfer: ['تحويل', '↗️'] };
 const state = { token: localStorage.getItem('cd_token'), me: null, wallets: [], tab: 'home', sub: 'debts' };
 
+// which build is calling: sent on every API request so the server log names the app version.
+const APP_VERSION = '1.4.0';
+const CLIENT = (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ? 'capacitor' : 'web';
+let CLIENT_VERSION = APP_VERSION;
+try {
+  const info = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App && window.Capacitor.Plugins.App.getInfo;
+  if (info) Promise.resolve(info.call(window.Capacitor.Plugins.App)).then((i) => { if (i && i.version) CLIENT_VERSION = String(i.version); }).catch(() => {});
+} catch (e) { /* web build constant is enough */ }
+
 // ---- network layer: slow-start banner, retries, idempotency keys ----
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2));
 let pending = 0, wakeTimer = null;
@@ -21,7 +30,7 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(method, path, body) {
   if (!navigator.onLine) { const e = new Error('مفيش إنترنت. اتأكد من الاتصال وجرب تاني'); e.offline = true; throw e; }
   const key = method === 'POST' ? uid() : null;
-  const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + (state.token || '') };
+  const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + (state.token || ''), 'x-app-version': CLIENT_VERSION, 'x-client': CLIENT };
   if (key) headers['idempotency-key'] = key;
   const tries = method === 'GET' ? 5 : 3; // same key on every retry, so a retried POST can never run twice
   wake(true);
