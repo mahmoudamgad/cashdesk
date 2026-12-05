@@ -8,10 +8,61 @@ const TYPES = { withdraw: ['سحب', '⬇️'], deposit: ['إيداع', '⬆️'
 const state = { token: localStorage.getItem('cd_token'), me: null, wallets: [], tab: 'home', sub: 'debts' };
 
 // which build is calling: sent on every API request so the server log names the app version.
-const APP_VERSION = '1.4.5';
+const APP_VERSION = '1.4.6';
 const CLIENT = (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ? 'capacitor' : 'web';
 let CLIENT_VERSION = APP_VERSION;
 // tell the Android shell about the session: native cannot read localStorage on some devices
+// ---- push notifications: the page drives the official Capacitor plugin and posts the token itself
+const PUSH = { state: 'idle', id: null, error: '' };
+function pushPlugin() {
+  const P = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.PushNotifications;
+  return P || null;
+}
+function pushStatusText() {
+  const s = PUSH.state;
+  if (s === 'connected') return 'متوصلة' + (PUSH.id ? ' · جهاز #' + PUSH.id : '');
+  if (s === 'denied') return 'مرفوضة من إعدادات الموبايل';
+  if (s === 'error') return 'خطأ: ' + (PUSH.error || 'غير معروف');
+  if (s === 'unsupported') return 'الإشعارات تشتغل من تطبيق الموبايل بس';
+  if (s === 'registering') return 'جاري التسجيل…';
+  return 'مش متوصلة';
+}
+function paintPushStatus() {
+  const el = document.getElementById('pushstat');
+  if (el) el.textContent = pushStatusText();
+}
+async function setupPush() {
+  const P = pushPlugin();
+  if (!P) { PUSH.state = 'unsupported'; paintPushStatus(); return; }
+  if (!state.token) { paintPushStatus(); return; }
+  try {
+    PUSH.state = 'registering'; paintPushStatus();
+    if (!PUSH.listening) {
+      PUSH.listening = true;
+      await P.addListener('registration', async (tok) => {
+        try {
+          const r = await api('POST', '/push/token', { token: tok.value, platform: 'android', app_version: CLIENT_VERSION, device: (navigator.userAgent.match(/Android[^;]*/) || [''])[0] });
+          PUSH.state = 'connected';
+          PUSH.id = (r && (r.id || (r.device && r.device.id))) || null;
+          PUSH.error = '';
+        } catch (e) {
+          PUSH.state = 'error'; PUSH.error = e.message || 'تعذر حفظ الجهاز';
+        }
+        paintPushStatus();
+      });
+      await P.addListener('registrationError', (e) => {
+        PUSH.state = 'error'; PUSH.error = String((e && e.error) || 'registration error'); paintPushStatus();
+      });
+    }
+    let perm = await P.checkPermissions();
+    if (perm.receive !== 'granted') perm = await P.requestPermissions();
+    if (perm.receive !== 'granted') { PUSH.state = 'denied'; paintPushStatus(); return; }
+    await P.register();
+  } catch (e) {
+    PUSH.state = 'error'; PUSH.error = String((e && e.message) || e); paintPushStatus();
+  }
+}
+
 // the Android shell reads this cookie to register the push token for the session
 function setSessionCookie(token) {
   try {
@@ -115,7 +166,7 @@ async function authView(mode) {
     const body = { username: val('u').trim().toLowerCase(), password: val('p') };
     if (mode === 'signup') { body.shop = val('shop'); body.name = val('name'); if (document.getElementById('sc')) body.setup_code = val('sc'); }
     const r = await api('POST', mode === 'login' ? '/login' : '/signup', body);
-    state.token = r.token; localStorage.setItem('cd_token', r.token); notifyNative(r.token); state.tab = 'home'; await render();
+    state.token = r.token; localStorage.setItem('cd_token', r.token); notifyNative(r.token); state.tab = 'home'; await render(); setupPush();
   });
   $('#go').onclick = go; $('#p').onkeydown = (e) => { if (e.key === 'Enter') go(); };
 }
@@ -289,12 +340,13 @@ async function moreView() {
   <div class="item" data-m="shop" style="cursor:pointer"><div class="ico">⚙️</div><div class="t"><b>إعدادات المحل</b><small>الاسم ورصيد الدرج الافتتاحي</small></div></div>` : ''}
   <a class="item" href="/app/cashdesk.apk" download="cashdesk.apk"><div class="ico">📲</div><div class="t"><b>تطبيق الموبايل (أندرويد)</b><small>نزّل التطبيق وثبّته على الموبايل</small></div></a>
   <div class="item" data-m="account" style="cursor:pointer"><div class="ico">🔐</div><div class="t"><b>حسابي</b><small>تغيير كلمة السر</small></div></div>
+  <div class="item" data-m="push" style="cursor:pointer"><div class="ico">🔔</div><div class="t"><b>الإشعارات</b><small id="pushstat">جاري الفحص…</small></div></div>
   ${o ? `<div class="item" data-m="backup" style="cursor:pointer"><div class="ico">💾</div><div class="t"><b>نسخة احتياطية وتصدير</b><small>تنزيل بياناتك JSON و CSV</small></div></div>
   <div class="item" data-m="status" style="cursor:pointer"><div class="ico">📊</div><div class="t"><b>حالة النظام</b><small>الإصدار، قاعدة البيانات، الأخطاء</small></div></div>
   <div class="item" data-m="audit" style="cursor:pointer"><div class="ico">🛡️</div><div class="t"><b>سجل العمليات الحساسة</b><small>جرد، إلغاء، تعديل موظفين</small></div></div>` : ''}
   <div class="item" data-m="out" style="cursor:pointer"><div class="ico">🚪</div><div class="t"><b>تسجيل خروج</b></div></div></div>`;
   bindGo();
-  document.querySelectorAll('[data-m]').forEach((el) => (el.onclick = () => ({ expenses: expensesSheet, report: () => reportSheet('day'), staff: staffSheet, shop: shopSheet, account: accountSheet, backup: backupSheet, audit: auditSheet, status: statusSheet, out: logout }[el.dataset.m]())));
+  document.querySelectorAll('[data-m]').forEach((el) => (el.onclick = () => ({ expenses: expensesSheet, report: () => reportSheet('day'), staff: staffSheet, shop: shopSheet, account: accountSheet, push: () => setupPush(), backup: backupSheet, audit: auditSheet, status: statusSheet, out: logout }[el.dataset.m]())));
 }
 async function expensesSheet() {
   const list = isOwner() ? await api('GET', '/expenses') : [];
