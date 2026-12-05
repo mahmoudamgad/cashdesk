@@ -97,18 +97,17 @@ final class PushRegistrar {
         String fromPage = pageJwt();
 
         // the page says there is no session: this phone must stop receiving that shop's notifications
-        if (fromPage != null && fromPage.isEmpty()) {
+        String storedJwt = p.getString(K_JWT, null);
+        if (fromPage != null && fromPage.isEmpty() && storedJwt == null) {
+            // neither the page nor the shell knows a session: nothing to register
             int empty = p.getInt("empty_reads", 0) + 1;
             p.edit().putInt("empty_reads", empty).apply();
             beacon(c, "page_no_session_" + empty);
-            if (empty < 2) return; // one empty read can be a page that has not loaded yet
-            String jwt = p.getString(K_JWT, null), token = p.getString(K_TOKEN, null);
-            if (jwt != null && token != null) post(c, "/api/push/token/remove", jwt, body(token));
-            p.edit().remove(K_JWT).remove(K_TOKEN).remove(K_DONE).apply();
             return;
         }
 
-        String jwt = fromPage != null && !fromPage.isEmpty() ? fromPage : p.getString(K_JWT, null);
+        // the page wins when it can tell us; otherwise the session the page handed over the bridge
+        String jwt = fromPage != null && !fromPage.isEmpty() ? fromPage : storedJwt;
         if (jwt == null) { beacon(c, web == null ? "no_webview_no_session" : "no_session"); return; }
         if (fromPage != null && !fromPage.isEmpty()) p.edit().putString(K_JWT, jwt).putInt("empty_reads", 0).apply();
 
@@ -185,6 +184,7 @@ final class PushRegistrar {
         public void onSession(String jwt) {
             Context c = appCtx;
             if (c == null || jwt == null) return;
+            beacon(c, jwt.isEmpty() ? "bridge_logout" : "bridge_session");
             SharedPreferences p = prefs(c);
             if (jwt.isEmpty()) {
                 p.edit().remove(K_JWT).remove(K_DONE).apply();
