@@ -1,0 +1,61 @@
+# cashdesk on Dokploy: plain Compose, one service, no database (Neon), no volumes (the app is stateless).
+# Same method as Badaly's deploy/compose.dokploy.yaml (SwapPlatform), adapted to this app.
+#
+# DOKPLOY SETTINGS (Compose application, same server as Badaly)
+#   Compose Path ............ deploy/compose.dokploy.yaml
+#   Isolated Deployments .... ON (Traefik joins this stack's network; nothing is published)
+#
+# ENVIRONMENT (Environment tab). A missing value stops the deploy and names it.
+#   DATABASE_URL  required  the Neon connection string (same value as on Render). TLS stays on.
+#   JWT_SECRET    required  same value as on Render, so sessions issued there keep working.
+#   SETUP_CODE    required  same value as on Render (signup is closed once a user exists; this is the backup lock).
+#   NODE_ENV      required  production
+#   PORT          required  3000 (the Domains tab container port must match)
+#   FIREBASE_SERVICE_ACCOUNT_JSON  optional  the Firebase service account key for push, the whole JSON on one line.
+#                                             Unset is fine: the app boots and push is off (one push_off log line).
+#
+# DOMAINS tab: one host, service `cashdesk`, path /, container port = PORT (3000), HTTPS on, Let's Encrypt.
+#   The one host serves the UI, the API and /admin. Then REDEPLOY so Traefik labels are injected.
+#
+# CHECK  https://<host>/healthz -> {"ok":true,"version":"1.3.0"} ; https://<host>/readyz -> {"ok":true,"db":true}
+#        (readyz is for a one-off manual check: it queries Neon, so it is not used as the container healthcheck.)
+#
+# The container needs outbound HTTPS to Neon, fonts.googleapis.com and fonts.gstatic.com.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  cashdesk:
+    build:
+      context: ../web
+      dockerfile: Dockerfile
+    environment:
+      TZ: Africa/Cairo
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required (the Neon connection string, same as on Render)}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (same value as on Render so existing sessions stay valid)}
+      SETUP_CODE: ${SETUP_CODE:?SETUP_CODE is required (same value as on Render)}
+      NODE_ENV: ${NODE_ENV:?NODE_ENV is required (production)}
+      PORT: ${PORT:?PORT is required (3000; the Dokploy domain's container port must match)}
+      # optional: push stays off, and the app still boots, when this is empty
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${FIREBASE_SERVICE_ACCOUNT_JSON:-}
+    # Liveness only: /healthz makes no database call, so it never wakes Neon.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${PORT}/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    # Modest caps so this app cannot starve Badaly on the shared VPS. The app idles at well under 150 MB.
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "1.0"
+        reservations:
+          memory: 128M
+    restart: unless-stopped
+    logging: *logging
