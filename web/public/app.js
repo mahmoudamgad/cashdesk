@@ -8,7 +8,7 @@ const TYPES = { withdraw: ['سحب', '⬇️'], deposit: ['إيداع', '⬆️'
 const state = { token: localStorage.getItem('cd_token'), me: null, wallets: [], tab: 'home', sub: 'debts' };
 
 // which build is calling: sent on every API request so the server log names the app version.
-const APP_VERSION = '1.4.3';
+const APP_VERSION = '1.4.4';
 const CLIENT = (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ? 'capacitor' : 'web';
 let CLIENT_VERSION = APP_VERSION;
 // tell the Android shell about the session: native cannot read localStorage on some devices
