@@ -178,3 +178,5 @@ Sending needs `FIREBASE_SERVICE_ACCOUNT_JSON` on the server. Without it the endp
 | `GET /healthz` | Liveness only, no DB call. `{ok:true, version}`. Used by Render. |
 | `GET /readyz` | `SELECT 1` against the DB. `{ok, db}` or 503. |
 | `GET /admin` | Serves the super-admin HTML page |
+| `GET /app` | Public Android download page (Arabic, no auth, no data) |
+| `GET /app/cashdesk.apk` | Public download of the current APK: `application/vnd.android.package-archive`, `Content-Disposition: attachment; filename="cashdesk.apk"` |

@@ -59,6 +59,14 @@ cd android
 
 The APK is published as a GitHub release asset, not through Play. The first one is tag `android-v1.0` with `cashdesk.apk` (about 2.9 MB).
 
+The web app also serves the current APK itself, so a shop owner can install it without a GitHub account:
+
+- `GET /app` — public Arabic landing page with the download button and install steps.
+- `GET /app/cashdesk.apk` — the file itself, forced as a download.
+- The shop panel has a "تطبيق الموبايل (أندرويد)" item in the المزيد menu that points at the same URL. It is part of the signed-in panel, so it is not reachable without logging in.
+
+Both entry points read one file: `web/apk/cashdesk.apk` (constant `APK_FILE` in `web/server.js`). To ship a new build, copy the new `app-release.apk` over that path and redeploy — no code change, same URLs. Keep the bytes identical to the GitHub release asset so the sha256 matches.
+
 Install instructions given to the owner: open the release link in Chrome on the phone, download, tap the file, allow "install from unknown sources" when Android asks, and choose "install anyway" if Play Protect warns about the self-signed certificate.
 
 ## Push notifications (FCM)

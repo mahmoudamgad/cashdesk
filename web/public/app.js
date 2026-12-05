@@ -256,6 +256,7 @@ async function moreView() {
   ${o ? `<div class="item" data-m="report" style="cursor:pointer"><div class="ico">📊</div><div class="t"><b>التقارير والأرباح</b><small>يومي وشهري</small></div></div>
   <div class="item" data-m="staff" style="cursor:pointer"><div class="ico">🧑‍💼</div><div class="t"><b>الكاشير والموظفين</b><small>إضافة وإيقاف</small></div></div>
   <div class="item" data-m="shop" style="cursor:pointer"><div class="ico">⚙️</div><div class="t"><b>إعدادات المحل</b><small>الاسم ورصيد الدرج الافتتاحي</small></div></div>` : ''}
+  <a class="item" href="/app/cashdesk.apk" download="cashdesk.apk"><div class="ico">📲</div><div class="t"><b>تطبيق الموبايل (أندرويد)</b><small>نزّل التطبيق وثبّته على الموبايل</small></div></a>
   <div class="item" data-m="account" style="cursor:pointer"><div class="ico">🔐</div><div class="t"><b>حسابي</b><small>تغيير كلمة السر</small></div></div>
   ${o ? `<div class="item" data-m="backup" style="cursor:pointer"><div class="ico">💾</div><div class="t"><b>نسخة احتياطية وتصدير</b><small>تنزيل بياناتك JSON و CSV</small></div></div>
   <div class="item" data-m="status" style="cursor:pointer"><div class="ico">📊</div><div class="t"><b>حالة النظام</b><small>الإصدار، قاعدة البيانات، الأخطاء</small></div></div>

@@ -43,6 +43,17 @@ app.use((req, res, next) => (req.path === '/api/restore' ? bigJson : smallJson)(
 app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res, p) => { if (p.endsWith('sw.js')) res.set('Cache-Control', 'no-cache'); } }));
 app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
 
+// Public Android download: one file on disk, two entry points (this page and the shop panel button).
+// To ship a new build, replace web/apk/cashdesk.apk; the URL and the page stay the same.
+const APK_FILE = path.join(__dirname, 'apk', 'cashdesk.apk');
+const APK_NAME = 'cashdesk.apk';
+const APK_TYPE = 'application/vnd.android.package-archive';
+app.get(['/app', '/app/'], (req, res) => res.sendFile(path.join(__dirname, 'public', 'app.html')));
+app.get('/app/' + APK_NAME, (req, res) => {
+  res.sendFile(APK_FILE, { headers: { 'Content-Type': APK_TYPE, 'Content-Disposition': `attachment; filename="${APK_NAME}"`, 'Cache-Control': 'public, max-age=600' } },
+    (err) => { if (err && !res.headersSent) res.status(404).type('text/plain').send('APK not uploaded'); });
+});
+
 class HttpError extends Error { constructor(s, m, code) { super(m); this.status = s; this.code = code; } }
 const bad = (m, code) => new HttpError(400, m, code);
 // every :id in a path must be a positive 32-bit integer, otherwise 404 (stops NaN/overflow reaching SQL)

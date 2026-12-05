@@ -71,6 +71,7 @@ input,select,textarea{min-height:48px;font-size:16px}
 .nav a{min-height:52px}
 :focus-visible{outline:3px solid #1b6ef3;outline-offset:2px;border-radius:10px}
 .item[role=button],a[role=button]{cursor:pointer}
+a.item{color:inherit;text-decoration:none;cursor:pointer}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .warnbox{background:#fff1dc;color:#7a4a00;border-radius:14px;padding:12px 14px;margin:10px 0;font-size:14px;font-weight:500}
 .okbox{background:#e6f5ef;color:var(--g1);border-radius:14px;padding:12px 14px;margin:10px 0;font-size:14px}
