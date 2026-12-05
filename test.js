@@ -30,6 +30,11 @@ const api = async (m, p, body, t = tok) => {
   r = await api('POST', '/api/transactions', { wallet_id: w2, type: 'deposit', amount: 600, commission: 5, force: true }); assert.equal(r.s, 200);
   // staff
   r = await api('POST', '/api/users', { name: 'موظف', username: 'staff1', password: 'staff123' }); assert.equal(r.s, 200);
+  // a staff member only uses the wallets assigned to them, so give staff1 the second wallet
+  const staffId = (await api('GET', '/api/users')).j.find((u) => u.username === 'staff1').id;
+  const w2row = (await api('GET', '/api/wallets')).j.find((w) => w.id === w2);
+  r = await api('PUT', `/api/wallets/${w2}`, { name: w2row.name, number: w2row.number, daily_limit: w2row.daily_limit, monthly_limit: w2row.monthly_limit, active: true, user_id: staffId });
+  assert.equal(r.s, 200, 'assign the wallet to the staff member: ' + JSON.stringify(r.j));
   r = await api('POST', '/api/login', { username: 'staff1', password: 'staff123' }); tok = r.j.token;
   r = await api('POST', `/api/transactions/${tid}/void`); assert.equal(r.s, 403);
   r = await api('POST', '/api/transactions', { wallet_id: w2, type: 'deposit', amount: 100, commission: 1, force: true }); assert.equal(r.s, 409); // staff cannot force

@@ -7,7 +7,7 @@ module.exports = function mount(app, { db, auth, owner, h, audit }) {
     expenses: ['SELECT id, created_at, title, category, amount FROM expenses WHERE tenant_id=$1 ORDER BY id'],
     debts: ['SELECT d.id, d.created_at, c.name AS customer, d.kind, d.amount, d.note FROM debts d JOIN customers c ON c.id=d.customer_id WHERE d.tenant_id=$1 ORDER BY d.id'],
     repairs: ['SELECT id, created_at, device, customer_name, phone, issue, price, cost, paid, status, delivered_at FROM repairs WHERE tenant_id=$1 ORDER BY id'],
-    wallets: ['SELECT id, name, provider, number, balance, daily_limit, monthly_limit, active FROM wallets WHERE tenant_id=$1 ORDER BY id'],
+    wallets: ['SELECT w.id, w.name, w.provider, w.number, w.balance, w.daily_limit, w.monthly_limit, w.active, u.name AS staff FROM wallets w LEFT JOIN users u ON u.id=w.user_id WHERE w.tenant_id=$1 ORDER BY w.id'],
     products: ['SELECT id, name, price, cost, stock, min_stock, active FROM products WHERE tenant_id=$1 ORDER BY id'],
   };
   // Full backup = raw rows with original ids, so a restore can rebuild every link. Password hashes are never exported.
@@ -15,7 +15,7 @@ module.exports = function mount(app, { db, auth, owner, h, audit }) {
   const FULL = {
     shop: ['SELECT name, opening_cash FROM tenants WHERE id=$1'],
     users: ['SELECT id, name, username, role, active FROM users WHERE tenant_id=$1 ORDER BY id'],
-    wallets: R('wallets', 'id,name,provider,number,balance,daily_limit,monthly_limit,active,created_at'),
+    wallets: ['SELECT w.id, w.name, w.provider, w.number, w.balance, w.daily_limit, w.monthly_limit, w.active, u.name AS staff, w.created_at FROM wallets w LEFT JOIN users u ON u.id=w.user_id WHERE w.tenant_id=$1 ORDER BY w.id'],
     customers: R('customers', 'id,name,phone,created_at'),
     machines: R('machines', 'id,name,provider,balance,active,created_at'),
     products: R('products', 'id,name,price,cost,stock,min_stock,active,created_at'),

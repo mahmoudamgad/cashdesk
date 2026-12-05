@@ -113,11 +113,12 @@ async function renderOnce() {
 async function homeView() {
   const [d, tx] = await Promise.all([api('GET', '/dashboard'), api('GET', '/transactions?limit=8')]);
   $('#view').innerHTML = `<div class="hero"><div class="row"><div><small>أهلا ${esc(state.me.user.name)}</small><h1>${esc(state.me.shop.name)}</h1></div><span class="pill" style="background:rgba(255,255,255,.2);color:#fff">${isOwner() ? 'مالك' : 'موظف'}</span></div></div>
-  <div class="pull"><div class="card"><small style="color:var(--mut)">إجمالي أرصدة المحافظ</small><div class="big">${money(d.wallets_total)} <small style="font-size:15px">ج.م</small></div>
+  <div class="pull"><div class="card"><small style="color:var(--mut)">${isOwner() ? 'إجمالي أرصدة المحافظ' : 'أرصدة محافظي'}</small><div class="big">${money(d.wallets_total)} <small style="font-size:15px">ج.م</small></div>
     ${d.cash != null ? `<div class="kv"><span>رصيد الدرج (كاش)</span><b>${money(d.cash)} ج</b></div>${d.cash < 0 ? '<div class="hint neg">⚠️ الدرج بالسالب. راجع الرصيد الافتتاحي في الإعدادات أو الجرد الفعلي.</div>' : ''}` : ''}</div>
   <div class="grid2" style="margin-bottom:14px"><div class="stat"><span>عمليات اليوم</span><b>${d.today.n}</b></div><div class="stat"><span>عمولة اليوم</span><b class="pos">${money(d.today.commission)}</b></div>
   <div class="stat"><span>ديون العملاء</span><b>${money(d.debts_owed)}</b></div><div class="stat"><span>أقساط متأخرة</span><b class="${d.installments.overdue > 0 ? 'neg' : ''}">${money(d.installments.overdue)}</b></div></div></div>
   ${isOwner() && state.me.shop && state.me.shop.days_left != null && state.me.shop.days_left <= 7 && state.me.shop.days_left >= 0 ? `<div class="warnbox">اشتراك المحل بينتهي بعد ${state.me.shop.days_left} يوم. كلم صاحب التطبيق للتجديد.</div>` : ''}
+  ${!isOwner() && d.wallets_n === 0 ? '<div class="warnbox">مفيش محافظ متاحة ليك. اطلب من المالك يخصصلك محفظة من تبويب المحافظ.</div>' : ''}
   <div class="shortcuts">${[['machines', '🖨️', 'الماكينات', d.extra.machines_total ? money(d.extra.machines_total) + ' ج' : ''], ['sales', '🛍️', 'المبيعات', d.extra.low_stock ? d.extra.low_stock + ' ناقص' : ''], ['repairs', '🔧', 'الصيانة', d.extra.repairs_ready ? d.extra.repairs_ready + ' جاهز' : d.extra.repairs_open ? d.extra.repairs_open + ' مفتوح' : ''], ['shortages', '📋', 'النواقص', d.extra.shortages_open ? d.extra.shortages_open + ' صنف' : ''], ['sms', '💬', 'رسالة SMS', '']].map(([k, i, l, n]) => `<a data-go="${k}"><span>${i}</span><b>${l}</b><small>${n}</small></a>`).join('')}</div>
   <h2>آخر العمليات</h2><div class="list">${txList(tx) || '<div class="empty">لسه مفيش عمليات. اضغط ＋ لتسجيل أول عملية.</div>'}</div>`;
   bindVoid(); bindGo();
@@ -134,7 +135,7 @@ function bindVoid() {
 // ---------- new transaction ----------
 async function txSheet(pre = {}) {
   state.wallets = (await api('GET', '/wallets')).filter((w) => w.active);
-  if (!state.wallets.length) { toast(isOwner() ? 'أضف محفظة الأول من تبويب المحافظ' : 'مفيش محافظ، اطلب من المالك يضيف', true); return; }
+  if (!state.wallets.length) { toast(isOwner() ? 'أضف محفظة الأول من تبويب المحافظ' : 'مفيش محافظ متخصصة ليك، اطلب من المالك يخصصلك محفظة', true); return; }
   let type = pre.type || 'withdraw';
   const draw = () => {
     sheet(`<h3>عملية جديدة</h3><div class="types">${Object.entries(TYPES).map(([k, [l, i]]) => `<button data-t="${k}" class="${type === k ? 'on' : ''}">${i}<br>${l}</button>`).join('')}</div>
@@ -165,30 +166,32 @@ const pct = (u, l) => Math.min(100, l ? (u / l) * 100 : 0);
 const bar = (u, l) => { const p = pct(u, l); return `<div class="bar"><i class="${p >= 100 ? 'full' : p >= 80 ? 'warn' : ''}" style="width:${p}%"></i></div>`; };
 async function walletsView() {
   const ws = await api('GET', '/wallets');
-  $('#view').innerHTML = `<div class="pad"><h2 style="margin:8px 0 12px">المحافظ</h2></div>${isOwner() ? '<div class="fab"><button class="btn" id="addw">＋ إضافة محفظة</button></div>' : ''}
-  <div class="list">${ws.map((w) => `<div class="card" style="${w.active ? '' : 'opacity:.55'}"><div style="display:flex;justify-content:space-between;align-items:center"><div><b>${esc(w.name)}</b><br><small style="color:var(--mut)">${esc(w.provider)} ${esc(w.number || '')}</small></div><div class="big" style="font-size:22px">${money(w.balance)}</div></div>
+  const us = isOwner() ? (await api('GET', '/users')).filter((u) => u.role !== 'owner') : [];
+  $('#view').innerHTML = `<div class="pad"><h2 style="margin:8px 0 12px">${isOwner() ? 'المحافظ' : 'محافظي'}</h2></div>${isOwner() ? '<div class="fab"><button class="btn" id="addw">＋ إضافة محفظة</button></div>' : ''}
+  <div class="list">${ws.map((w) => `<div class="card" style="${w.active ? '' : 'opacity:.55'}"><div style="display:flex;justify-content:space-between;align-items:center"><div><b>${esc(w.name)}</b><br><small style="color:var(--mut)">${esc(w.provider)} ${esc(w.number || '')}</small>${isOwner() ? `<br><small class="pill ${w.assignee ? 'amb' : 'gray'}" style="margin-top:6px;display:inline-block">${w.assignee ? 'الموظف: ' + esc(w.assignee) : 'محفظة المحل (للمالك)'}</small>` : ''}</div><div class="big" style="font-size:22px">${money(w.balance)}</div></div>
   <div style="margin-top:12px"><div class="lim"><span>وارد اليوم (سحب)</span><span>${money(w.in_day)} من ${money(w.daily_limit)}</span></div>${bar(w.in_day, w.daily_limit)}
   <div class="lim"><span>صادر اليوم (إيداع وتحويل)</span><span>${money(w.out_day)} من ${money(w.daily_limit)}</span></div>${bar(w.out_day, w.daily_limit)}
   <div class="lim"><span>وارد الشهر</span><span>${money(w.in_month)} من ${money(w.monthly_limit)}</span></div>${bar(w.in_month, w.monthly_limit)}
   <div class="lim"><span>صادر الشهر</span><span>${money(w.out_month)} من ${money(w.monthly_limit)}</span></div>${bar(w.out_month, w.monthly_limit)}</div>
-  ${isOwner() ? `<div style="display:flex;gap:8px;margin-top:10px"><button class="btn sec sm" data-edit="${w.id}">تعديل</button><button class="btn sec sm" data-adj="${w.id}">جرد الرصيد</button></div>` : ''}</div>`).join('') || '<div class="empty">مفيش محافظ لسه.</div>'}</div>`;
+  ${isOwner() ? `<div style="display:flex;gap:8px;margin-top:10px"><button class="btn sec sm" data-edit="${w.id}">تعديل</button><button class="btn sec sm" data-adj="${w.id}">جرد الرصيد</button></div>` : ''}</div>`).join('') || `<div class="empty">${isOwner() ? 'مفيش محافظ لسه.' : 'مفيش محافظ متخصصة ليك، اطلب من المالك يخصصلك محفظة.'}</div>`}</div>`;
   if (isOwner()) {
-    $('#addw').onclick = () => walletForm();
-    document.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => walletForm(ws.find((w) => w.id == b.dataset.edit))));
+    $('#addw').onclick = () => walletForm(null, us);
+    document.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => walletForm(ws.find((w) => w.id == b.dataset.edit), us)));
     document.querySelectorAll('[data-adj]').forEach((b) => (b.onclick = () => { const w = ws.find((x) => x.id == b.dataset.adj); const v = prompt(`الرصيد الفعلي لمحفظة ${w.name}`, w.balance); if (v !== null) act(async () => { await api('POST', `/wallets/${w.id}/adjust`, { balance: v }); await render(); }, 'تم تعديل الرصيد'); }));
   }
 }
-function walletForm(w) {
+function walletForm(w, us = []) {
   sheet(`<h3>${w ? 'تعديل محفظة' : 'محفظة جديدة'}</h3><label>الاسم</label><input id="wn" value="${esc(w?.name || '')}" placeholder="فودافون كاش 1">
   ${w ? '' : `<label>الشركة</label><select id="wp"><option>فودافون كاش</option><option>اتصالات كاش</option><option>اورنج كاش</option><option>وي باي</option><option>انستا باي</option><option>فوري</option><option>أخرى</option></select>`}
+  <label>تابع لـ</label><select id="wu"><option value="">المحل (للمالك فقط)</option>${us.map((u) => `<option value="${u.id}" ${w && w.user_id === u.id ? 'selected' : ''}>${esc(u.name)}${u.active ? '' : ' (موقوف)'}</option>`).join('')}</select>
   <label>رقم المحفظة</label><input id="wnum" inputmode="tel" value="${esc(w?.number || '')}">
   ${w ? '' : '<label>الرصيد الحالي</label><input id="wb" type="number" value="0">'}
   <div class="grid2"><div><label>الحد اليومي</label><input id="wd" type="number" value="${w?.daily_limit ?? 60000}"></div><div><label>الحد الشهري</label><input id="wm" type="number" value="${w?.monthly_limit ?? 200000}"></div></div>
   ${w ? `<label>الحالة</label><select id="wa"><option value="1">شغالة</option><option value="0" ${w.active ? '' : 'selected'}>موقوفة</option></select>` : ''}
   <div style="margin-top:16px"><button class="btn" id="sv">حفظ</button></div>`);
   $('#sv').onclick = () => act(async () => {
-    if (w) await api('PUT', `/wallets/${w.id}`, { name: val('wn'), number: val('wnum'), daily_limit: val('wd'), monthly_limit: val('wm'), active: val('wa') === '1' });
-    else await api('POST', '/wallets', { name: val('wn'), provider: val('wp'), number: val('wnum'), balance: val('wb'), daily_limit: val('wd'), monthly_limit: val('wm') });
+    if (w) await api('PUT', `/wallets/${w.id}`, { name: val('wn'), number: val('wnum'), daily_limit: val('wd'), monthly_limit: val('wm'), active: val('wa') === '1', user_id: val('wu') || null });
+    else await api('POST', '/wallets', { name: val('wn'), provider: val('wp'), number: val('wnum'), balance: val('wb'), daily_limit: val('wd'), monthly_limit: val('wm'), user_id: val('wu') || null });
     closeSheet(); await render();
   }, 'تم الحفظ');
 }
@@ -283,7 +286,7 @@ async function reportSheet(range) {
 }
 async function staffSheet() {
   const us = await api('GET', '/users');
-  sheet(`<h3>الكاشير والموظفين</h3>${us.map((u) => `<div class="kv"><span>${esc(u.name)} <small>(${esc(u.username)})</small> ${u.role === 'owner' ? '<span class="pill">مالك</span>' : u.active ? '' : '<span class="pill gray">موقوف</span>'}</span>${u.role === 'owner' ? '' : `<span><a data-tg="${u.id}" data-a="${u.active}" style="color:var(--blue);cursor:pointer">${u.active ? 'إيقاف' : 'تفعيل'}</a> · <a data-pw="${u.id}" style="color:var(--blue);cursor:pointer">كلمة سر</a></span>`}</div>`).join('')}
+  sheet(`<h3>الكاشير والموظفين</h3>${us.map((u) => `<div class="kv"><span>${esc(u.name)} <small>(${esc(u.username)})</small> ${u.role === 'owner' ? '<span class="pill">مالك</span>' : u.active ? '' : '<span class="pill gray">موقوف</span>'}${u.role === 'owner' ? '' : `<small style="color:var(--mut)"> · محافظ: ${u.wallets || 0}</small>`}</span>${u.role === 'owner' ? '' : `<span><a data-tg="${u.id}" data-a="${u.active}" style="color:var(--blue);cursor:pointer">${u.active ? 'إيقاف' : 'تفعيل'}</a> · <a data-pw="${u.id}" style="color:var(--blue);cursor:pointer">كلمة سر</a></span>`}</div>`).join('')}
   <h3 style="margin-top:18px">موظف جديد</h3><label>الاسم</label><input id="sn"><label>اسم المستخدم</label><input id="su" autocapitalize="off"><label>كلمة السر</label><input id="sp" type="password">
   <div class="hint">الموظف يسجل العمليات والديون والأقساط والمصروفات، لكن لا يلغي عمليات ولا يتخطى الحدود ولا يشوف الأرباح.</div><div style="margin-top:14px"><button class="btn" id="sv">إضافة</button></div>`);
   $('#sv').onclick = () => act(async () => { await api('POST', '/users', { name: val('sn'), username: val('su'), password: val('sp') }); await staffSheet(); }, 'تمت الإضافة');

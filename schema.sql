@@ -87,3 +87,11 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS subscription_end DATE;
 CREATE TABLE IF NOT EXISTS admins (
   id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, pass_hash TEXT NOT NULL,
   active BOOLEAN NOT NULL DEFAULT true, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS mops_shop ON machine_ops(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS sales_shop ON sales(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS repairs_shop ON repairs(tenant_id, status);
+CREATE INDEX IF NOT EXISTS expenses_shop ON expenses(tenant_id, created_at);
+CREATE INDEX IF NOT EXISTS customers_shop ON customers(tenant_id);
+CREATE INDEX IF NOT EXISTS wallets_shop ON wallets(tenant_id);
+ALTER TABLE wallets ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS wallets_user ON wallets(tenant_id, user_id);

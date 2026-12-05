@@ -70,7 +70,10 @@ const U = Date.now().toString(36);
   const dash2 = (await call('GET', '/api/dashboard', undefined, E)).j;
   const wal2 = (await call('GET', '/api/wallets', undefined, E)).j;
   const rep2 = (await call('GET', '/api/report?range=month', undefined, E)).j;
-  assert.deepEqual(dash2, dash); assert.deepEqual(rep2, rep);
+  assert.deepEqual(dash2, dash);
+  // the report groups commission by the person who recorded each operation; the restoring owner has a different name
+  const byStaff = (x) => (x.by_staff || []).map((r) => [r.n, r.commission]);
+  assert.deepEqual({ ...rep2, by_staff: byStaff(rep2) }, { ...rep, by_staff: byStaff(rep) });
   assert.deepEqual(wal2.map((x) => [x.name, x.balance, x.in_day, x.out_day]), wal.map((x) => [x.name, x.balance, x.in_day, x.out_day]));
   const cu = (await call('GET', '/api/customers', undefined, E)).j; assert.equal(cu[0].balance, 679.5);
   const full2 = (await call('GET', '/api/export/full.json', undefined, E)).j;

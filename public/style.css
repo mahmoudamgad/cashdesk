@@ -76,3 +76,4 @@ input,select,textarea{min-height:48px;font-size:16px}
 .okbox{background:#e6f5ef;color:var(--g1);border-radius:14px;padding:12px 14px;margin:10px 0;font-size:14px}
 
 a[data-void],a[data-sd],a[data-sn]{display:inline-block;padding:14px 10px;min-height:44px}
+.warnbox{margin:0 16px 14px;background:#fff1dc;color:#8a5200;padding:11px 14px;border-radius:14px;font-weight:600;font-size:13.5px;border:1px solid #f2d9b3}

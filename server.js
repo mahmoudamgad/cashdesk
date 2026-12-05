@@ -188,7 +188,9 @@ app.put('/api/shop', auth, owner, h(async (req, res) => {
 
 // ---------- staff ----------
 app.get('/api/users', auth, owner, h(async (req, res) => {
-  res.json(await db.query('SELECT id,name,username,role,active FROM users WHERE tenant_id=$1 ORDER BY id', [req.user.tenant]));
+  res.json(await db.query(`SELECT u.id, u.name, u.username, u.role, u.active,
+    (SELECT COUNT(*)::int FROM wallets w WHERE w.user_id=u.id) AS wallets
+    FROM users u WHERE u.tenant_id=$1 ORDER BY u.id`, [req.user.tenant]));
 }));
 app.post('/api/users', auth, owner, h(async (req, res) => {
   const username = str(req.body.username, 'اسم المستخدم', 40).toLowerCase();
@@ -228,31 +230,51 @@ app.post('/api/me/password', auth, h(async (req, res) => {
 }));
 
 // ---------- wallets ----------
-const walletUsage = `
-  SELECT w.id, w.name, w.provider, w.number, w.balance, w.daily_limit, w.monthly_limit, w.active,
+// a wallet belongs to one person of the same shop (one staff can hold several wallets); no assignee = the shop's own wallet, owner only
+const assignTo = async (shop, v) => {
+  if (v === undefined) return undefined; // not sent: leave the assignment as it is
+  if (v === null || v === '' || v === 0 || v === '0') return null;
+  const id = Number(v);
+  if (!Number.isInteger(id) || id <= 0) throw bad('الموظف غلط');
+  const u = (await db.query('SELECT id FROM users WHERE id=$1 AND tenant_id=$2', [id, shop]))[0];
+  if (!u) throw bad('الموظف مش موجود في المحل ده');
+  return id;
+};
+const walletUsage = (mine) => `
+  SELECT w.id, w.name, w.provider, w.number, w.balance, w.daily_limit, w.monthly_limit, w.active, w.user_id, u.name AS assignee,
     COALESCE(SUM(t.amount) FILTER (WHERE t.type='withdraw' AND ${DAY.replace(/created_at/g, 't.created_at')} = ${TODAY}),0) AS in_day,
     COALESCE(SUM(t.amount) FILTER (WHERE t.type<>'withdraw' AND ${DAY.replace(/created_at/g, 't.created_at')} = ${TODAY}),0) AS out_day,
     COALESCE(SUM(t.amount) FILTER (WHERE t.type='withdraw' AND ${MONTH.replace(/created_at/g, 't.created_at')}),0) AS in_month,
     COALESCE(SUM(t.amount) FILTER (WHERE t.type<>'withdraw' AND ${MONTH.replace(/created_at/g, 't.created_at')}),0) AS out_month
   FROM wallets w LEFT JOIN transactions t ON t.wallet_id=w.id AND NOT t.voided
-  WHERE w.tenant_id=$1 GROUP BY w.id ORDER BY w.active DESC, w.id`;
-app.get('/api/wallets', auth, h(async (req, res) => res.json(await db.query(walletUsage, [req.user.tenant]))));
+  LEFT JOIN users u ON u.id=w.user_id
+  WHERE w.tenant_id=$1${mine ? ' AND (w.user_id IS NULL OR w.user_id=$2)' : ''} GROUP BY w.id, u.name ORDER BY w.active DESC, w.id`;
+app.get('/api/wallets', auth, h(async (req, res) => {
+  const mine = req.user.role !== 'owner'; // staff see only the wallets assigned to them; the owner sees every wallet
+  res.json(await db.query(walletUsage(mine), mine ? [req.user.tenant, req.user.id] : [req.user.tenant]));
+}));
 app.post('/api/wallets', auth, owner, h(async (req, res) => {
   const b = req.body;
+  const uid = await assignTo(req.user.tenant, b.user_id);
   const r = await db.query(
-    'INSERT INTO wallets(tenant_id,name,provider,number,balance,daily_limit,monthly_limit) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+    'INSERT INTO wallets(tenant_id,name,provider,number,balance,daily_limit,monthly_limit,user_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id',
     [req.user.tenant, str(b.name, 'اسم المحفظة', 60), str(b.provider, 'الشركة', 40), str(b.number, 'الرقم', 30, false),
-      num(b.balance ?? 0, 'الرصيد', { allowZero: true }), num(b.daily_limit ?? 60000, 'الحد اليومي'), num(b.monthly_limit ?? 200000, 'الحد الشهري')]);
+      num(b.balance ?? 0, 'الرصيد', { allowZero: true }), num(b.daily_limit ?? 60000, 'الحد اليومي'), num(b.monthly_limit ?? 200000, 'الحد الشهري'),
+      uid === undefined ? null : uid]);
+  audit(req, 'wallet_add', { id: r[0].id, user_id: uid === undefined ? null : uid });
   res.json(r[0]);
 }));
 app.put('/api/wallets/:id', auth, owner, h(async (req, res) => {
   const b = req.body;
-  const r = await db.query(
-    'UPDATE wallets SET name=$1, number=$2, daily_limit=$3, monthly_limit=$4, active=$5 WHERE id=$6 AND tenant_id=$7 RETURNING id',
-    [str(b.name, 'اسم المحفظة', 60), str(b.number, 'الرقم', 30, false), num(b.daily_limit, 'الحد اليومي'), num(b.monthly_limit, 'الحد الشهري'),
-      b.active !== false, +req.params.id, req.user.tenant]);
+  const uid = await assignTo(req.user.tenant, b.user_id);
+  const base = [str(b.name, 'اسم المحفظة', 60), str(b.number, 'الرقم', 30, false), num(b.daily_limit, 'الحد اليومي'), num(b.monthly_limit, 'الحد الشهري'), b.active !== false];
+  const sql = uid === undefined
+    ? 'UPDATE wallets SET name=$1, number=$2, daily_limit=$3, monthly_limit=$4, active=$5 WHERE id=$6 AND tenant_id=$7 RETURNING id'
+    : 'UPDATE wallets SET name=$1, number=$2, daily_limit=$3, monthly_limit=$4, active=$5, user_id=$8 WHERE id=$6 AND tenant_id=$7 RETURNING id';
+  const params = uid === undefined ? [...base, +req.params.id, req.user.tenant] : [...base, +req.params.id, req.user.tenant, uid];
+  const r = await db.query(sql, params);
   if (!r.length) throw new HttpError(404, 'المحفظة مش موجودة');
-  audit(req, 'wallet_edit', { id: +req.params.id, daily: b.daily_limit, monthly: b.monthly_limit, active: b.active !== false });
+  audit(req, 'wallet_edit', { id: +req.params.id, daily: b.daily_limit, monthly: b.monthly_limit, active: b.active !== false, user_id: uid === undefined ? undefined : uid });
   res.json({ ok: true });
 }));
 app.post('/api/wallets/:id/adjust', auth, owner, h(async (req, res) => {
@@ -276,6 +298,8 @@ app.post('/api/transactions', auth, h(async (req, res) => {
   const out = await db.tx(async (q) => {
     const w = (await q('SELECT * FROM wallets WHERE id=$1 AND tenant_id=$2 FOR UPDATE', [+b.wallet_id, req.user.tenant]))[0];
     if (!w || !w.active) throw bad('المحفظة غير متاحة');
+    // an unassigned wallet is the tenant's shared wallet, so every user of the tenant may use it
+    if (req.user.role !== 'owner' && w.user_id != null && w.user_id !== req.user.id) throw new HttpError(403, 'المحفظة دي مش متاحة لحسابك', 'wallet');
     const dir = b.type === 'withdraw' ? "t.type='withdraw'" : "t.type<>'withdraw'";
     const u = (await q(`SELECT
         COALESCE(SUM(amount) FILTER (WHERE ${DAY} = ${TODAY}),0) AS d,
@@ -430,10 +454,11 @@ app.post('/api/plans/:id/pay', auth, h(async (req, res) => {
 app.get('/api/dashboard', auth, h(async (req, res) => {
   // one statement = one round trip to the database (each extra query costs ~70-150 ms to Neon)
   const [r] = await db.query(`SELECT
-    (SELECT COUNT(*)::int FROM transactions WHERE tenant_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_n,
-    (SELECT COALESCE(SUM(amount),0) FROM transactions WHERE tenant_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_volume,
-    (SELECT COALESCE(SUM(commission),0) FROM transactions WHERE tenant_id=$1 AND NOT voided AND ${DAY} = ${TODAY}) AS t_commission,
-    (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM wallets WHERE tenant_id=$1) AS wallets_total,
+    (SELECT COUNT(*)::int FROM transactions WHERE tenant_id=$1 AND NOT voided AND ($2::int IS NULL OR user_id=$2) AND ${DAY} = ${TODAY}) AS t_n,
+    (SELECT COALESCE(SUM(amount),0) FROM transactions WHERE tenant_id=$1 AND NOT voided AND ($2::int IS NULL OR user_id=$2) AND ${DAY} = ${TODAY}) AS t_volume,
+    (SELECT COALESCE(SUM(commission),0) FROM transactions WHERE tenant_id=$1 AND NOT voided AND ($2::int IS NULL OR user_id=$2) AND ${DAY} = ${TODAY}) AS t_commission,
+    (SELECT COALESCE(SUM(balance) FILTER (WHERE active),0) FROM wallets WHERE tenant_id=$1 AND ($2::int IS NULL OR user_id IS NULL OR user_id=$2)) AS wallets_total,
+    (SELECT COUNT(*)::int FROM wallets WHERE tenant_id=$1 AND active AND ($2::int IS NULL OR user_id IS NULL OR user_id=$2)) AS wallets_n,
     (SELECT opening_cash FROM tenants WHERE id=$1)
       + COALESCE((SELECT SUM(cash_delta) FROM transactions WHERE tenant_id=$1 AND NOT voided),0)
       - COALESCE((SELECT SUM(amount) FROM expenses WHERE tenant_id=$1),0)
@@ -448,9 +473,11 @@ app.get('/api/dashboard', auth, h(async (req, res) => {
     (SELECT COUNT(*)::int FROM shortages WHERE tenant_id=$1 AND status<>'received') AS shortages_open,
     (SELECT COUNT(*)::int FROM repairs WHERE tenant_id=$1 AND status<>'delivered') AS repairs_open,
     (SELECT COUNT(*)::int FROM repairs WHERE tenant_id=$1 AND status='ready') AS repairs_ready,
-    (SELECT COUNT(*)::int FROM products WHERE tenant_id=$1 AND active AND stock<=min_stock AND min_stock>0) AS low_stock`, [req.user.tenant]);
+    (SELECT COUNT(*)::int FROM products WHERE tenant_id=$1 AND active AND stock<=min_stock AND min_stock>0) AS low_stock`,
+    // $2 scopes the wallet and today figures to the caller's own wallets when a staff member asks
+    [req.user.tenant, req.user.role === 'owner' ? null : req.user.id]);
   res.json({ extra: { machines_total: r.machines_total, shortages_open: r.shortages_open, repairs_open: r.repairs_open, repairs_ready: r.repairs_ready, low_stock: r.low_stock },
-    today: { n: r.t_n, volume: r.t_volume, commission: r.t_commission }, wallets_total: r.wallets_total, cash: req.user.role === 'owner' ? r.cash : null,
+    today: { n: r.t_n, volume: r.t_volume, commission: r.t_commission }, wallets_total: r.wallets_total, wallets_n: r.wallets_n, cash: req.user.role === 'owner' ? r.cash : null,
     debts_owed: r.owed, installments: { overdue: r.overdue, remaining: r.remaining } });
 }));
 app.get('/api/report', auth, owner, h(async (req, res) => {
@@ -462,12 +489,14 @@ app.get('/api/report', auth, owner, h(async (req, res) => {
   const params = date && range === 'day' ? [s, date] : [s];
   const rc = cond.replace(/created_at/g, 'delivered_at');
   // independent reads run in parallel on the pool (one round trip of latency instead of six)
-  const [byType, [ex], byWallet, [mc], [sp], [rp]] = await Promise.all([
+  const [byType, [ex], byWallet, byStaff, [mc], [sp], [rp]] = await Promise.all([
     db.query(`SELECT type, COUNT(*)::int AS n, COALESCE(SUM(amount),0) AS volume, COALESCE(SUM(commission),0) AS commission
       FROM transactions WHERE tenant_id=$1 AND NOT voided AND ${cond} GROUP BY type ORDER BY type`, params),
     db.query(`SELECT COALESCE(SUM(amount),0) AS total FROM expenses WHERE tenant_id=$1 AND ${cond}`, params),
     db.query(`SELECT w.name, COUNT(t.id)::int AS n, COALESCE(SUM(t.commission),0) AS commission
       FROM transactions t JOIN wallets w ON w.id=t.wallet_id WHERE t.tenant_id=$1 AND NOT t.voided AND ${cond.replace(/created_at/g, 't.created_at')} GROUP BY w.name ORDER BY commission DESC`, params),
+    db.query(`SELECT COALESCE(u.name,'—') AS name, COUNT(t.id)::int AS n, COALESCE(SUM(t.commission),0) AS commission
+      FROM transactions t LEFT JOIN users u ON u.id=t.user_id WHERE t.tenant_id=$1 AND NOT t.voided AND ${cond.replace(/created_at/g, 't.created_at')} GROUP BY u.name ORDER BY commission DESC`, params),
     db.query(`SELECT COALESCE(SUM(fee),0) AS v, COUNT(*)::int AS n FROM machine_ops WHERE tenant_id=$1 AND NOT voided AND kind='service' AND ${cond}`, params),
     db.query(`SELECT COALESCE(SUM((unit_price-unit_cost)*qty),0) AS v, COALESCE(SUM(total),0) AS revenue FROM sales WHERE tenant_id=$1 AND NOT voided AND ${cond}`, params),
     db.query(`SELECT COALESCE(SUM(price-cost),0) AS v, COUNT(*)::int AS n FROM repairs WHERE tenant_id=$1 AND status='delivered' AND ${rc}`, params),
@@ -476,7 +505,7 @@ app.get('/api/report', auth, owner, h(async (req, res) => {
   const R = (n) => Math.round(n * 100) / 100;
   const commission = R(walletCommission + mc.v);
   const profit = R(walletCommission + mc.v + sp.v + rp.v - ex.total);
-  res.json({ range, by_type: byType, by_wallet: byWallet, commission, wallet_commission: R(walletCommission), machine_fees: mc.v, machine_ops: mc.n, sales_profit: R(sp.v), sales_revenue: sp.revenue, repairs_profit: R(rp.v), repairs_n: rp.n, expenses: ex.total, profit });
+  res.json({ range, by_type: byType, by_wallet: byWallet, by_staff: byStaff, commission, wallet_commission: R(walletCommission), machine_fees: mc.v, machine_ops: mc.n, sales_profit: R(sp.v), sales_revenue: sp.revenue, repairs_profit: R(rp.v), repairs_n: rp.n, expenses: ex.total, profit });
 }));
 
 require('./extra')(app, { db, auth, owner, h, bad, HttpError, num, str, DAY, TODAY, cents, audit });
