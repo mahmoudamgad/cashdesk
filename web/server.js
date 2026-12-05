@@ -555,8 +555,14 @@ async function migrate() {
   await db.query(`DELETE FROM idem_keys WHERE created_at < now() - interval '2 days'`);
 }
 async function start() {
-  await renameLegacy();
-  await migrate();
+  // A database that is not reachable yet (Neon waking up, network not ready) is retried instead of crashing at boot.
+  for (let i = 1; ; i++) {
+    try { await renameLegacy(); await migrate(); break; } catch (e) {
+      if (i >= 10) throw e;
+      log('error', 'boot_db_retry', { msg: e.message, attempt: i });
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
   const port = process.env.PORT || 3000;
   const srv = app.listen(port, () => log('info', 'listening', { port, version: VERSION, commit: COMMIT }));
   srv.keepAliveTimeout = 65000;
