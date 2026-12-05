@@ -1,0 +1,7 @@
+{
+  "appId": "com.mahmoudamgad.cashdesk",
+  "appName": "دفتر الكاش",
+  "webDir": "www",
+  "server": { "url": "https://cashdesk-75c5.onrender.com", "cleartext": false, "allowNavigation": ["cashdesk-75c5.onrender.com"] },
+  "android": { "allowMixedContent": false, "backgroundColor": "#f4f7f5" }
+}

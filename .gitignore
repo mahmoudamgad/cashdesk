@@ -1,4 +1,14 @@
-node_modules
+node_modules/
 .env
 *.log
 scratch/
+# mobile build output and secrets
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/keystore.properties
+*.keystore
+*.jks
+*.apk
+.DS_Store

@@ -2,6 +2,7 @@ services:
   - type: web
     name: cashdesk
     runtime: node
+    rootDir: web
     plan: free
     buildCommand: npm install --omit=dev
     startCommand: node server.js
