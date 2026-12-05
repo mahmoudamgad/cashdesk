@@ -24,6 +24,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.lang.ref.WeakReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -45,10 +46,12 @@ final class PushRegistrar {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
     private static volatile WebView web;
+    private static volatile WeakReference<MainActivity> act = new WeakReference<>(null);
 
     private PushRegistrar() {}
 
     static void attach(MainActivity activity) {
+        act = new WeakReference<>(activity);
         try {
             if (activity.getBridge() != null) web = activity.getBridge().getWebView();
         } catch (Exception e) {
@@ -91,6 +94,10 @@ final class PushRegistrar {
 
         // the page says there is no session: this phone must stop receiving that shop's notifications
         if (fromPage != null && fromPage.isEmpty()) {
+            int empty = p.getInt("empty_reads", 0) + 1;
+            p.edit().putInt("empty_reads", empty).apply();
+            beacon(c, "page_no_session_" + empty);
+            if (empty < 2) return; // one empty read can be a page that has not loaded yet
             String jwt = p.getString(K_JWT, null), token = p.getString(K_TOKEN, null);
             if (jwt != null && token != null) post(c, "/api/push/token/remove", jwt, body(token));
             p.edit().remove(K_JWT).remove(K_TOKEN).remove(K_DONE).apply();
@@ -99,7 +106,7 @@ final class PushRegistrar {
 
         String jwt = fromPage != null && !fromPage.isEmpty() ? fromPage : p.getString(K_JWT, null);
         if (jwt == null) { beacon(c, web == null ? "no_webview_no_session" : "no_session"); return; }
-        if (fromPage != null && !fromPage.isEmpty()) p.edit().putString(K_JWT, jwt).apply();
+        if (fromPage != null && !fromPage.isEmpty()) p.edit().putString(K_JWT, jwt).putInt("empty_reads", 0).apply();
 
         String token = token(c);
         if (token == null) { beacon(c, "no_fcm_token"); return; }
@@ -167,8 +174,22 @@ final class PushRegistrar {
     }
 
     /** The page's session token. null means the page has not loaded yet, "" means the page has no session. */
+    /** The WebView of the activity that is live now; the one captured in attach() can be a dead instance. */
+    private static WebView currentWeb() {
+        MainActivity a = act.get();
+        if (a != null) {
+            try {
+                if (a.getBridge() != null && a.getBridge().getWebView() != null) {
+                    web = a.getBridge().getWebView();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return web;
+    }
+
     private static String pageJwt() {
-        WebView w = web;
+        WebView w = currentWeb();
         if (w == null) return null;
         final Object[] out = new Object[1];
         final CountDownLatch latch = new CountDownLatch(1);
