@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.Log;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.core.content.ContextCompat;
@@ -46,12 +47,15 @@ final class PushRegistrar {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean BUSY = new AtomicBoolean(false);
     private static volatile WebView web;
+    private static volatile Context appCtx;
+    private static volatile boolean ifaceAdded;
     private static volatile WeakReference<MainActivity> act = new WeakReference<>(null);
 
     private PushRegistrar() {}
 
     static void attach(MainActivity activity) {
         act = new WeakReference<>(activity);
+        appCtx = activity.getApplicationContext();
         try {
             if (activity.getBridge() != null) web = activity.getBridge().getWebView();
         } catch (Exception e) {
@@ -175,6 +179,22 @@ final class PushRegistrar {
 
     /** The page's session token. null means the page has not loaded yet, "" means the page has no session. */
     /** The WebView of the activity that is live now; the one captured in attach() can be a dead instance. */
+    /** The page tells us its session directly: reading localStorage from native returned null on this device. */
+    public static class SessionBridge {
+        @JavascriptInterface
+        public void onSession(String jwt) {
+            Context c = appCtx;
+            if (c == null || jwt == null) return;
+            SharedPreferences p = prefs(c);
+            if (jwt.isEmpty()) {
+                p.edit().remove(K_JWT).remove(K_DONE).apply();
+            } else {
+                p.edit().putString(K_JWT, jwt).putInt("empty_reads", 0).apply();
+            }
+            refresh(c);
+        }
+    }
+
     private static WebView currentWeb() {
         MainActivity a = act.get();
         if (a != null) {
@@ -185,7 +205,15 @@ final class PushRegistrar {
             } catch (Exception ignored) {
             }
         }
-        return web;
+        WebView w = web;
+        if (w != null && !ifaceAdded) {
+            try {
+                w.addJavascriptInterface(new SessionBridge(), "CashdeskPush");
+                ifaceAdded = true;
+            } catch (Exception ignored) {
+            }
+        }
+        return w;
     }
 
     private static String pageJwt() {
