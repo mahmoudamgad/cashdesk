@@ -96,6 +96,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 /* shop cards */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(288px,1fr));gap:12px}
+/* the devices screen is one card per phone, not the shop grid */
+#devlist{display:grid;grid-template-columns:1fr;gap:12px}
 .shop{background:var(--card);border-radius:var(--rad);padding:16px;box-shadow:var(--sh);border:1px solid #eef3f0;
   cursor:pointer;text-align:start;width:100%;transition:transform .14s ease,box-shadow .14s ease,border-color .14s}
 .shop:hover{transform:translateY(-2px);box-shadow:0 2px 4px rgba(11,60,44,.06),0 18px 34px rgba(11,60,44,.11);border-color:#dce9e3}

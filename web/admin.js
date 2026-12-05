@@ -159,6 +159,23 @@ module.exports = function mount(app, { db, h, bad, str, num, HttpError, bcrypt, 
     res.json({ devices: r.devices, shops: r.shops, push: push.status() });
   }));
 
+  // Every registered phone, with what the table actually knows. Anything the app never sent is reported as
+  // null and the screen shows it as not recorded, rather than inventing a value.
+  app.get('/api/admin/push/devices', adminAuth, h(async (req, res) => {
+    const tenantId = +req.query.tenant_id || 0;
+    const limit = Math.min(50, Math.max(5, +req.query.limit || 20));
+    const page = Math.max(1, +req.query.page || 1);
+    const where = '($1::int = 0 OR d.tenant_id = $1::int)';
+    const total = (await db.query(`SELECT COUNT(*)::int AS n FROM device_tokens d WHERE ${where}`, [tenantId]))[0].n;
+    const rows = await db.query(`SELECT d.id, d.tenant_id, t.name AS shop, d.user_id, u.username, u.name AS user_name,
+        d.platform, d.app_version, d.device, d.ip, d.last_ip, d.created_at, d.last_seen_at, d.active, d.last_error
+      FROM device_tokens d JOIN tenants t ON t.id = d.tenant_id JOIN users u ON u.id = d.user_id
+      WHERE ${where} ORDER BY d.last_seen_at DESC, d.id DESC LIMIT $2 OFFSET $3`,
+      [tenantId, limit, (page - 1) * limit]);
+    push.init(log);
+    res.json({ devices: rows, total, page, pages: Math.max(1, Math.ceil(total / limit)), limit, push: push.status() });
+  }));
+
   // Send one notification to every phone of every shop (tenant_id 0 / omitted) or of one shop, or to a single
   // device by token. Nothing is sent when FCM is not configured: the answer says which variable is missing.
   app.post('/api/admin/push/send', adminAuth, h(async (req, res) => {
@@ -169,13 +186,20 @@ module.exports = function mount(app, { db, h, bad, str, num, HttpError, bcrypt, 
     if (!push.on()) throw new HttpError(403, 'الإشعارات مش متظبطة على السيرفر: ' + push.status().reason, 'push_off');
     if (!hit('push:' + req.admin.id, 30, 3600e3)) throw new HttpError(429, 'محاولات كتير. استنى شوية وجرب تاني');
     const tenantId = +b.tenant_id || 0;
-    const rows = b.token
-      ? await db.query('SELECT token FROM device_tokens WHERE token=$1', [String(b.token)])
-      : await db.query('SELECT token FROM device_tokens WHERE ($1::int = 0 OR tenant_id = $1::int)', [tenantId]);
-    if (!rows.length) throw new HttpError(404, 'مفيش أجهزة مسجلة للهدف ده');
+    const deviceId = +b.device_id || 0;
+    const rows = deviceId
+      ? await db.query('SELECT id, token FROM device_tokens WHERE id=$1', [deviceId])
+      : b.token
+        ? await db.query('SELECT id, token FROM device_tokens WHERE token=$1', [String(b.token)])
+        : await db.query('SELECT id, token FROM device_tokens WHERE ($1::int = 0 OR tenant_id = $1::int)', [tenantId]);
+    if (!rows.length) throw new HttpError(404, deviceId ? 'الجهاز مش موجود' : 'مفيش أجهزة مسجلة للهدف ده');
     const out = await push.sendTo(db, rows.map((r) => r.token), { title, body: text, data: { type: 'admin' } }, log);
+    // one line per device for the screen, keyed by row id: the token itself never leaves the server
+    const byToken = new Map(out.results.map((r) => [r.token, r]));
+    const results = rows.map((r) => { const x = byToken.get(r.token) || {}; return { id: r.id, ok: !!x.ok, code: x.code || null }; });
+    delete out.results;
     alog(req, 'push_send', tenantId || null, { devices: rows.length, sent: out.sent, failed: out.failed });
-    res.json({ ...out, devices: rows.length, title, body: text });
+    res.json({ ...out, results, devices: rows.length, title, body: text });
   }));
 
   app.get('/api/admin/me', adminAuth, h(async (req, res) => res.json({ admin: req.admin })));
