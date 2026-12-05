@@ -4,7 +4,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let token = localStorage.getItem('cd_admin') || '';
 let busy = false;
-const state = { list: [], filter: 'all', q: '', open: null, dev: null, devPage: 1, devSend: null };
+const state = { list: [], filter: 'all', q: '', open: null, dev: null, devPage: 1, devSend: null, section: 'shops' };
 
 function toast(m, err) {
   const t = $('#msg'); t.textContent = m; t.className = err ? 'err' : ''; t.hidden = false;
@@ -70,6 +70,8 @@ document.addEventListener('keydown', (e) => {
 // never disagree about where you are.
 function setSection(k) {
   const map = { shops: '#listview', devices: '#devices', detail: '#detail' };
+  if (k !== state.section) { try { window.Sting && window.Sting.play(); } catch (e) {} }
+  state.section = k;
   Object.entries(map).forEach(([key, sel]) => { const el = $(sel); if (el) el.hidden = key !== k; });
   const lit = k === 'detail' ? 'shops' : k;
   document.querySelectorAll('.navitem[data-nav]').forEach((b) => b.classList.toggle('on', b.dataset.nav === lit));
