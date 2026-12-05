@@ -65,6 +65,36 @@ document.addEventListener('keydown', (e) => {
   if ($('#acctmenu') && !$('#acctmenu').hidden) { closeMenu(); $('#acctbtn').focus({ preventScroll: true }); }
 });
 
+/* ---- shell: side menu + sections ---- */
+// one place decides which section is visible and which menu item is lit, so the sidebar and the screens
+// never disagree about where you are.
+function setSection(k) {
+  const map = { shops: '#listview', devices: '#devices', detail: '#detail' };
+  Object.entries(map).forEach(([key, sel]) => { const el = $(sel); if (el) el.hidden = key !== k; });
+  const lit = k === 'detail' ? 'shops' : k;
+  document.querySelectorAll('.navitem[data-nav]').forEach((b) => b.classList.toggle('on', b.dataset.nav === lit));
+  closeDrawer();
+  window.scrollTo({ top: 0 });
+}
+function openDrawer() {
+  $('#side').classList.add('open'); $('#overlay').hidden = false;
+  $('#burger').setAttribute('aria-expanded', 'true');
+}
+function closeDrawer() {
+  $('#side').classList.remove('open'); $('#overlay').hidden = true;
+  const b = $('#burger'); if (b) b.setAttribute('aria-expanded', 'false');
+}
+$('#burger').onclick = () => ($('#side').classList.contains('open') ? closeDrawer() : openDrawer());
+$('#overlay').onclick = closeDrawer;
+$('#sidex').onclick = closeDrawer;
+document.querySelectorAll('.navitem[data-nav]').forEach((b) => (b.onclick = () => {
+  const k = b.dataset.nav;
+  if (k === 'shops') { state.open = null; setSection('shops'); render(); }
+  else if (k === 'devices') openDevices();
+  else if (k === 'notify') { closeDrawer(); openNotify(); }
+  else if (k === 'new') { closeDrawer(); openNew(); }
+}));
+
 /* ---- shops ---- */
 const statusOf = (t) => (t.status === 'suspended' ? 'stopped' : t.days_left == null ? 'open' : t.days_left < 0 ? 'expired' : 'open');
 const STATUS = {
@@ -148,8 +178,7 @@ async function load() {
 /* ---- one shop ---- */
 function closeShop() {
   state.open = null;
-  $('#detail').hidden = true;
-  $('#listview').hidden = false;
+  setSection('shops');
   if (location.hash) history.replaceState(null, '', location.pathname);
 }
 function openShop(id, keep) {
@@ -157,9 +186,7 @@ function openShop(id, keep) {
   if (!t) return;
   state.open = id;
   if (!keep && location.hash !== '#t=' + id) history.replaceState(null, '', '#t=' + id);
-  $('#listview').hidden = true;
-  $('#detail').hidden = false;
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  setSection('detail');
 
   $('#dhead').innerHTML = `<div class="dhead"><div class="names"><h2>${esc(t.name)}</h2>
       <div class="sub">${esc(t.owner_name || '—')} · ${esc(t.owner_username || '—')}</div></div>${pill(t)}</div>
@@ -281,7 +308,6 @@ async function audience() {
     el.textContent = t;
   } catch (e) { el.textContent = e.message; }
 }
-$('#notify').onclick = openNotify;
 $('#notifyx').onclick = () => closeSheet('#notifybox');
 $('#nw').onchange = audience;
 $('#nnext').onclick = () => {
@@ -353,17 +379,15 @@ async function loadDevices() {
   renderDevices();
 }
 function openDevices() {
-  $('#listview').hidden = true; $('#detail').hidden = true; $('#devices').hidden = false;
+  setSection('devices');
   $('#dshop').innerHTML = '<option value="0">كل المحلات</option>' +
     state.list.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
   state.devPage = 1;
-  window.scrollTo({ top: 0 });
   return act(loadDevices);
 }
 function closeDevices() {
-  $('#devices').hidden = true;
-  if (state.open) { $('#listview').hidden = true; openShop(state.open, true); }
-  else { $('#listview').hidden = false; }
+  if (state.open) openShop(state.open, true);
+  else setSection('shops');
 }
 // one device: the same sender the composer uses, addressed by row id
 function openDevSend(id) {
@@ -375,7 +399,6 @@ function openDevSend(id) {
   openSheet('#devbox');
   setTimeout(() => $('#dvt').focus(), 60);
 }
-$('#devicesbtn').onclick = () => openDevices();
 $('#dback').onclick = closeDevices;
 $('#dshop').onchange = () => { state.devPage = 1; act(loadDevices); };
 $('#dprev').onclick = () => { if (state.devPage > 1) { state.devPage--; act(loadDevices); } };

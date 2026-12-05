@@ -18,7 +18,7 @@ body{background-image:radial-gradient(1200px 420px at 100% -160px,rgba(18,163,12
   radial-gradient(900px 380px at 0% -200px,rgba(11,106,79,.12),transparent 70%);background-repeat:no-repeat}
 button,input,select,textarea{font:inherit;color:inherit}
 [hidden]{display:none!important}
-.wrap{max-width:1040px;margin:0 auto;padding:14px 14px 70px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 0 70px}
 
 /* top app bar */
 .appbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;
@@ -95,7 +95,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .chip.on b{background:rgba(255,255,255,.22);color:#fff}
 
 /* shop cards */
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(288px,1fr));gap:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
 /* the devices screen is one card per phone, not the shop grid */
 #devlist{display:grid;grid-template-columns:1fr;gap:12px}
 .shop{background:var(--card);border-radius:var(--rad);padding:16px;box-shadow:var(--sh);border:1px solid #eef3f0;
@@ -156,6 +156,42 @@ input,select,textarea{width:100%;min-height:50px;border:1.5px solid var(--line);
 input:focus,select:focus,textarea:focus{border-color:var(--g2);background:#fff;box-shadow:0 0 0 4px rgba(18,163,122,.12)}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media (max-width:520px){.row2{grid-template-columns:1fr}}
+
+/* ---- panel shell: fixed header, side menu, content ---- */
+.appbar{background:#fff;border-bottom:1px solid var(--line);box-shadow:0 1px 12px rgba(11,107,79,.06);
+  padding:10px 16px;min-height:64px}
+.burger{display:none;place-items:center;width:38px;height:38px;flex:none;border:1.5px solid var(--line);
+  border-radius:12px;background:#fff;color:var(--ink);cursor:pointer}
+.shell{display:grid;grid-template-columns:236px minmax(0,1fr);gap:16px;padding:16px 16px 80px;align-items:start}
+.side{position:sticky;top:80px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:10px;
+  box-shadow:0 6px 24px rgba(11,107,79,.07)}
+.side-t{font-size:11.5px;font-weight:800;color:var(--mut);padding:6px 10px 8px;letter-spacing:.4px}
+.navitem{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;padding:11px 12px;
+  border-radius:12px;font:inherit;font-weight:700;font-size:14.5px;color:var(--ink);cursor:pointer;text-align:start}
+.navitem .ni{width:18px;height:18px;flex:none;opacity:.9}
+.navitem.on .ni{opacity:1}
+.side-head{display:none;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 12px;margin-bottom:6px;border-bottom:1px solid var(--line)}
+.side-brand{display:flex;align-items:center;gap:9px;font-size:14px}
+.logo.sm{width:30px;height:30px;border-radius:10px;font-size:12px;margin:0}
+.side-x{display:grid;place-items:center}
+.navitem:hover{background:#f1f7f4}
+.navitem.on{background:linear-gradient(135deg,var(--g1),var(--g2));color:#fff;box-shadow:0 6px 16px rgba(11,107,79,.22)}
+.side-sep{height:1px;background:var(--line);margin:9px 8px}
+.main{min-width:0}
+.overlay{position:fixed;inset:0;background:rgba(9,32,25,.42);z-index:45}
+@media(max-width:900px){
+  .shell{grid-template-columns:minmax(0,1fr);padding:12px 12px 90px}
+  .burger{display:grid}
+  .appbar{padding:9px 12px;min-height:58px}
+  .brand-t h1{font-size:16px}
+  .side{position:fixed;top:0;bottom:0;right:0;left:auto;width:266px;border-radius:0;z-index:50;
+    transform:translateX(105%);transition:transform .22s ease;padding:18px 12px;overflow:auto;
+    box-shadow:-12px 0 34px rgba(0,0,0,.16)}
+  .side.open{transform:none}
+  .side-t{padding-top:4px}
+  .side-head{display:flex}
+}
+
 .authcard{max-width:430px;margin:8vh auto 0}
 .authcard .logo{margin-bottom:12px}
 .linkish{color:var(--g1);font-weight:700;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
@@ -185,7 +221,11 @@ input:focus,select:focus,textarea:focus{border-color:var(--g2);background:#fff;b
   .avatar{padding:5px;min-height:44px;min-width:44px;justify-content:center}
   .avatar .chev{display:none}
   .menu{min-width:min(280px,calc(100vw - 24px))}
-  .pagehead{margin-top:8px}
+  .pagehead{margin-top:8px;flex-wrap:wrap}
+  .pagehead-t{flex:1 1 100%}
+  .pagehead .acts{width:100%;flex-wrap:wrap !important}
+  .pagehead .acts select{flex:1;max-width:none !important}
+  .pagehead .acts .btn{flex:none}
   .pagehead h2{font-size:19px}
   .pagehead p{font-size:12px}
   .pagehead .btn{padding:11px 14px;font-size:14px;min-height:44px}
