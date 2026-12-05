@@ -54,6 +54,12 @@ final class PushRegistrar {
         } catch (Exception e) {
             Log.w(TAG, "no webview yet: " + e.getMessage());
         }
+        if (web == null) beacon(activity.getApplicationContext(), "attach_no_webview");
+    }
+
+    /** Unconditional line at app start, so the log can tell "not running" apart from "running and bailing". */
+    static void bootBeacon(Context c) {
+        beacon(c, "boot_v" + BuildConfig.VERSION_NAME + "_sdk" + Build.VERSION.SDK_INT);
     }
 
     static boolean allowed(Context c) {
@@ -71,6 +77,7 @@ final class PushRegistrar {
                 run(c);
             } catch (Exception e) {
                 Log.w(TAG, "refresh failed: " + e.getMessage());
+                beacon(c, "refresh_exception_" + e.getClass().getSimpleName() + ": " + String.valueOf(e.getMessage()));
             } finally {
                 BUSY.set(false);
             }
@@ -78,6 +85,7 @@ final class PushRegistrar {
     }
 
     private static void run(Context c) {
+        beacon(c, "run_entered");
         SharedPreferences p = prefs(c);
         String fromPage = pageJwt();
 
@@ -116,7 +124,8 @@ final class PushRegistrar {
     private static void beacon(Context c, String reason) {
         try {
             SharedPreferences p = prefs(c);
-            if (reason.equals(p.getString("last_reason", null))) return;
+            String last = p.getString("last_reason", null);
+            if (reason.equals(last)) return;
             p.edit().putString("last_reason", reason).apply();
             java.net.HttpURLConnection con = (java.net.HttpURLConnection) new java.net.URL(FALLBACK_BASE + "/api/push/debug").openConnection();
             con.setRequestMethod("POST");
