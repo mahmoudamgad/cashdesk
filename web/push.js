@@ -47,24 +47,36 @@ const build = ({ token, title, body, data }) => ({
   android: { priority: 'high', notification: { channelId: CHANNEL } },
 });
 
-// sends the same payload to every token; tokens FCM says are dead are dropped from the table
+// one token, one answer. A token FCM says is dead stays in the table but goes inactive, so the admin devices
+// screen still shows the phone that stopped working instead of silently losing it.
+async function sendOne(db, token, payload, log) {
+  const m = init(log);
+  if (!m) return { ok: false, code: 'push_off' };
+  try {
+    await m.send(build({ ...payload, token }));
+    return { ok: true };
+  } catch (e) {
+    const code = (e && e.code) || 'unknown';
+    const dead = DEAD.indexOf(code) !== -1;
+    await db.query(dead
+      ? 'UPDATE device_tokens SET active=false, last_error=$2, updated_at=now() WHERE token=$1'
+      : 'UPDATE device_tokens SET last_error=$2 WHERE token=$1', [token, code]).catch(() => {});
+    return { ok: false, code, dead };
+  }
+}
+
+// sends the same payload to every token and keeps one result per token, so a caller can say which phone failed
 async function sendTo(db, tokens, payload, log) {
-  const out = { sent: 0, failed: 0, removed: 0, errors: [] };
+  const out = { sent: 0, failed: 0, removed: 0, errors: [], results: [] };
   const m = init(log);
   if (!m || !tokens.length) return out;
   await Promise.all(tokens.map(async (token) => {
-    try {
-      await m.send(build({ ...payload, token }));
-      out.sent++;
-    } catch (e) {
-      out.failed++;
-      const code = (e && e.code) || 'unknown';
-      if (out.errors.length < 5 && out.errors.indexOf(code) === -1) out.errors.push(code);
-      if (DEAD.indexOf(code) !== -1) {
-        const r = await db.query('DELETE FROM device_tokens WHERE token=$1 RETURNING id', [token]).catch(() => []);
-        out.removed += r.length;
-      }
-    }
+    const r = await sendOne(db, token, payload, log);
+    out.results.push({ token, ok: r.ok, code: r.code || null });
+    if (r.ok) { out.sent++; return; }
+    out.failed++;
+    if (out.errors.length < 5 && out.errors.indexOf(r.code) === -1) out.errors.push(r.code);
+    if (r.dead) out.removed++;
   }));
   if (log) log('info', 'push_send', { sent: out.sent, failed: out.failed, removed: out.removed });
   return out;
@@ -79,10 +91,13 @@ module.exports = function mount(app, { db, auth, h, bad, str }) {
     const platform = req.body.platform === 'ios' ? 'ios' : 'android';
     const version = str(req.body.app_version, 'إصدار التطبيق', 40, false);
     const device = str(req.body.device, 'الجهاز', 80, false);
-    await db.query(`INSERT INTO device_tokens(tenant_id,user_id,token,platform,app_version,device) VALUES($1,$2,$3,$4,$5,$6)
+    // the admin devices screen shows where a phone registered from: ip is the first call, last_ip the latest one
+    const ip = String(req.ip || '').replace(/^::ffff:/, '').slice(0, 60) || null;
+    await db.query(`INSERT INTO device_tokens(tenant_id,user_id,token,platform,app_version,device,ip,last_ip,last_seen_at) VALUES($1,$2,$3,$4,$5,$6,$7,$7,now())
       ON CONFLICT (token) DO UPDATE SET tenant_id=EXCLUDED.tenant_id, user_id=EXCLUDED.user_id, platform=EXCLUDED.platform,
-        app_version=EXCLUDED.app_version, device=EXCLUDED.device, updated_at=now()`,
-      [req.user.tenant, req.user.id, token, platform, version, device]);
+        app_version=EXCLUDED.app_version, device=EXCLUDED.device, last_ip=EXCLUDED.last_ip, last_seen_at=now(),
+        active=true, last_error=NULL, updated_at=now()`,
+      [req.user.tenant, req.user.id, token, platform, version, device, ip]);
     res.json({ ok: true, push: on() ? 'on' : 'off' });
   }));
 
@@ -101,3 +116,4 @@ module.exports.on = on;
 module.exports.status = status;
 module.exports.build = build;
 module.exports.sendTo = sendTo;
+module.exports.sendOne = sendOne;

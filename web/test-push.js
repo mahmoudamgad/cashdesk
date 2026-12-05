@@ -67,6 +67,28 @@ const api = async (m, p, body, t) => {
   r = await api('GET', '/api/admin/push/audience?tenant_id=0', undefined, tok);
   assert.equal(r.s, 403);
 
+  // the devices screen: every registered phone with what the table actually knows, filterable and paged
+  r = await api('GET', '/api/admin/push/devices?tenant_id=0', undefined, adm);
+  assert.equal(r.s, 200, JSON.stringify(r.j));
+  assert.equal(r.j.total, 2); assert.equal(r.j.devices.length, 2); assert.equal(r.j.pages, 1);
+  const dev = r.j.devices.find((d) => d.tenant_id === shopA);
+  assert.equal(dev.username, 'pushowner');
+  assert.equal(dev.shop, 'محل الإشعارات');
+  assert.equal(dev.platform, 'android');
+  assert.equal(dev.app_version, '1.3.1');
+  assert.equal(dev.active, true);
+  assert.ok(dev.ip, 'the registering IP is recorded');
+  assert.ok(dev.created_at, 'first seen is recorded');
+  assert.ok(dev.last_seen_at, 'last seen is recorded');
+  // a shop filter narrows it, and the list pages
+  r = await api('GET', '/api/admin/push/devices?tenant_id=' + shopB, undefined, adm);
+  assert.equal(r.j.total, 1); assert.equal(r.j.devices[0].username, 'pushother');
+  r = await api('GET', '/api/admin/push/devices?tenant_id=0&limit=5&page=2', undefined, adm);
+  assert.equal(r.j.devices.length, 0); assert.equal(r.j.pages, 1);
+  // a shop token cannot read the device list at all
+  r = await api('GET', '/api/admin/push/devices', undefined, tok);
+  assert.equal(r.s, 403);
+
   // sending is admin-only, refuses empty words, and with no key it refuses and names the missing variable
   r = await api('POST', '/api/admin/push/send', { title: 'عنوان', body: 'نص' }, tok);
   assert.equal(r.s, 403); assert.notEqual(r.j.code, 'push_off');
@@ -75,6 +97,15 @@ const api = async (m, p, body, t) => {
   r = await api('POST', '/api/admin/push/send', { title: 'عنوان', body: 'نص', tenant_id: 0 }, adm);
   assert.equal(r.s, 403); assert.equal(r.j.code, 'push_off');
   assert(/FIREBASE_SERVICE_ACCOUNT_JSON/.test(r.j.error), r.j.error);
+
+  // one device from the devices screen: admin-only, and a row that is gone answers 404 instead of pretending
+  r = await api('POST', '/api/admin/push/send', { title: 'عنوان', body: 'نص', device_id: dev.id }, tok);
+  assert.equal(r.s, 403);
+  // with the key missing the send stops before it looks the row up, so a wrong id also answers push_off here
+  r = await api('POST', '/api/admin/push/send', { title: 'عنوان', body: 'نص', device_id: 999999 }, adm);
+  assert.equal(r.s, 403); assert.equal(r.j.code, 'push_off');
+  r = await api('POST', '/api/admin/push/send', { title: 'عنوان', body: 'نص', device_id: dev.id }, adm);
+  assert.equal(r.s, 403); assert.equal(r.j.code, 'push_off');
 
   // the exact FCM message the sender would post (data values must be strings)
   assert.deepEqual(push.build({ token, title: 'عنوان', body: 'نص', data: { type: 'test', n: 1 } }), {
