@@ -35,7 +35,17 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
   if (req.path === '/healthz') return next();
   const t = Date.now();
-  res.on('finish', () => { if (req.path.startsWith('/api')) log(res.statusCode >= 500 ? 'error' : 'info', 'req', { m: req.method, p: req.path.replace(/\d+/g, ':id'), s: res.statusCode, ms: Date.now() - t }); });
+  res.on('finish', () => {
+    if (!req.path.startsWith('/api')) return;
+    // which build called us: UA plus the app's own version headers. Never bodies, tokens or passwords.
+    const clip = (v, n) => String(v == null ? '' : v).slice(0, n);
+    log(res.statusCode >= 500 ? 'error' : 'info', 'req', {
+      m: req.method, p: req.path.replace(/\d+/g, ':id'), s: res.statusCode, ms: Date.now() - t,
+      app: clip(req.get('x-app-version'), 24) || undefined,
+      cli: clip(req.get('x-client'), 16) || undefined,
+      ua: clip(req.get('user-agent'), 140) || undefined,
+    });
+  });
   next();
 });
 const bigJson = express.json({ limit: '8mb' }), smallJson = express.json({ limit: '100kb' });
@@ -165,6 +175,19 @@ app.post('/api/signup', signupLimiter, h(async (req, res) => {
   });
   res.json({ token: sign(u), user: { name: u.name, role: u.role } });
 }));
+// the app reports why its push registrar stopped (no session, no FCM token, no permission).
+// Unauthenticated on purpose: it must work exactly when registration failed. Never carries a token.
+app.post('/api/push/debug', (req, res) => {
+  const b = req.body || {};
+  log('warn', 'push_debug', {
+    reason: String(b.reason || '').slice(0, 40),
+    app: String(b.app_version || req.get('x-app-version') || '').slice(0, 24),
+    device: String(b.device || '').slice(0, 60),
+    ua: String(req.get('user-agent') || '').slice(0, 140),
+  });
+  res.json({ ok: true });
+});
+
 app.post('/api/login', limiter, h(async (req, res) => {
   const uname = String(req.body.username || '').replace(/[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g, '').toLowerCase().slice(0, 40);
   const recent = (k) => (buckets.get(k) || []).filter((t) => Date.now() - t < 15 * 60e3).length;
