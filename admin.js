@@ -9,7 +9,8 @@ module.exports = function mount(app, { db, h, bad, str, num, HttpError, bcrypt, 
   const pwOk = (pw) => { if (pw.length < 8) throw bad('كلمة السر 8 حروف على الأقل'); if (Buffer.byteLength(pw) > 72) throw bad('كلمة السر طويلة جدا'); };
   const genPw = () => { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; return [...crypto.randomBytes(14)].map((b) => A[b % A.length]).join(''); };
   const safeEq = (a, b) => { const A = Buffer.from(String(a)), B = Buffer.from(String(b)); return A.length === B.length && crypto.timingSafeEqual(A, B); };
-  const signAdmin = (a) => jwt.sign({ adm: a.id, role: 'admin' }, SECRET, { expiresIn: '8h', algorithm: 'HS256' });
+  // pv is the password version: changing the password bumps it, so every older admin session stops working
+  const signAdmin = (a) => jwt.sign({ adm: a.id, role: 'admin', pv: a.pw_ver || 0 }, SECRET, { expiresIn: '8h', algorithm: 'HS256' });
   const TODAY = `(now() AT TIME ZONE '${TZ}')::date`;
   // the session cache holds each user for 15s; a suspend, renewal or reset must reach open sessions at once
   const dropTenant = (id) => { if (userCache) for (const [k, v] of userCache) if (v && v.tenant_id === id) userCache.delete(k); };
@@ -18,8 +19,8 @@ module.exports = function mount(app, { db, h, bad, str, num, HttpError, bcrypt, 
     let p;
     try { p = jwt.verify(t, SECRET, { algorithms: ['HS256'] }); } catch { throw new HttpError(401, 'سجل دخول من جديد'); }
     if (!p.adm || p.role !== 'admin') throw new HttpError(403, 'مش مسموح');
-    const a = (await db.query('SELECT id, username, active FROM admins WHERE id=$1', [p.adm]))[0];
-    if (!a || !a.active) throw new HttpError(401, 'سجل دخول من جديد');
+    const a = (await db.query('SELECT id, username, active, pw_ver FROM admins WHERE id=$1', [p.adm]))[0];
+    if (!a || !a.active || (a.pw_ver || 0) !== (p.pv || 0)) throw new HttpError(401, 'سجل دخول من جديد');
     req.admin = a;
     next();
   });
@@ -56,6 +57,30 @@ module.exports = function mount(app, { db, h, bad, str, num, HttpError, bcrypt, 
     if (!ok || !a || !a.active) { hit('adminfail:' + u + ':' + req.ip, 1e9, 15 * 60e3); throw new HttpError(401, 'بيانات الدخول غلط'); }
     buckets.delete('adminfail:' + u + ':' + req.ip);
     res.json({ token: signAdmin(a), admin: { username: a.username } });
+  }));
+
+  // the signed-in admin changes their own password. Every other session (other devices) is logged out by the pw_ver bump.
+  app.post('/api/admin/password', adminAuth, limiter, h(async (req, res) => {
+    const a = (await db.query('SELECT * FROM admins WHERE id=$1', [req.admin.id]))[0];
+    if (!a || !(await bcrypt.compare(String(req.body.old_password || '').slice(0, 200), a.pass_hash))) throw new HttpError(403, 'الباسورد الحالي غلط');
+    const pw = String(req.body.password || ''); pwOk(pw);
+    const r = (await db.query('UPDATE admins SET pass_hash=$1, pw_ver=pw_ver+1 WHERE id=$2 RETURNING *', [await bcrypt.hash(pw, 10), a.id]))[0];
+    alog(req, 'admin_password', null);
+    res.json({ token: signAdmin(r), admin: { username: r.username } });
+  }));
+
+  // locked out: the server's own SETUP_CODE, which only the app owner holds, sets a new password
+  app.post('/api/admin/recover', limiter, h(async (req, res) => {
+    if (!SETUP) throw new HttpError(403, 'الاسترجاع مش متاح على السيرفر ده');
+    if (!hit('adminrecover:' + req.ip, 6, 15 * 60e3)) throw new HttpError(429, 'محاولات كتير. استنى ربع ساعة وجرب تاني');
+    if (!safeEq(String(req.body.setup_code || '').slice(0, 200), SETUP)) throw new HttpError(403, 'كود التفعيل غلط');
+    const u = uname(req.body.username);
+    const a = (await db.query('SELECT id, username FROM admins WHERE username=$1', [u]))[0];
+    if (!a) throw new HttpError(404, 'مفيش أدمن بالاسم ده');
+    const pw = String(req.body.password || ''); pwOk(pw);
+    await db.query('UPDATE admins SET pass_hash=$1, pw_ver=pw_ver+1 WHERE id=$2', [await bcrypt.hash(pw, 10), a.id]);
+    log('warn', 'admin_recover', { username: a.username });
+    res.json({ ok: true, username: a.username });
   }));
 
   app.get('/api/admin/tenants', adminAuth, h(async (req, res) => {

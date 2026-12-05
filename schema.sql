@@ -87,6 +87,9 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS subscription_end DATE;
 CREATE TABLE IF NOT EXISTS admins (
   id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, pass_hash TEXT NOT NULL,
   active BOOLEAN NOT NULL DEFAULT true, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS pw_ver INT NOT NULL DEFAULT 0;
+-- an admin action that belongs to no single tenant (changing the admin password) has no tenant to point at
+ALTER TABLE audit_log ALTER COLUMN tenant_id DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS mops_shop ON machine_ops(tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS sales_shop ON sales(tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS repairs_shop ON repairs(tenant_id, status);
