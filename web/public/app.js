@@ -186,7 +186,7 @@ async function renderOnce() {
   }
   const tabs = [['home', '🏠', 'الرئيسية'], ['wallets', '👛', 'المحافظ'], ['new', '＋', ''], ['people', '📒', 'الديون'], ['more', '☰', 'المزيد']];
   $('#app').innerHTML = `<div id="view"></div><nav class="nav">${tabs.map(([k, i, l]) => `<a data-k="${k}" class="${(state.tab === k || (k === 'more' && !['home','wallets','people'].includes(state.tab))) ? 'on' : ''} ${k === 'new' ? 'plus' : ''}"><span>${i}</span>${l}</a>`).join('')}</nav>`;
-  document.querySelectorAll('.nav a').forEach((a) => (a.onclick = () => (a.dataset.k === 'new' ? txSheet() : ((state.tab = a.dataset.k), render()))));
+  document.querySelectorAll('.nav a').forEach((a) => (a.onclick = () => (a.dataset.k === 'new' ? txSheet() : goTab(a.dataset.k))));
   const v = { home: homeView, wallets: walletsView, people: peopleView, more: moreView, machines: machinesView, sales: salesView, repairs: repairsView, shortages: shortagesView }[state.tab];
   await v().catch((e) => ($('#view').innerHTML = `<div class="empty">${esc(e.message)}</div>`));
 }
@@ -205,7 +205,12 @@ async function homeView() {
   <h2>آخر العمليات</h2><div class="list">${txList(tx) || '<div class="empty">لسه مفيش عمليات. اضغط ＋ لتسجيل أول عملية.</div>'}</div>`;
   bindVoid(); bindGo();
 }
-function bindGo() { document.querySelectorAll('[data-go]').forEach((a) => (a.onclick = () => (a.dataset.go === 'sms' ? smsSheet() : ((state.tab = a.dataset.go), render())))); }
+function goTab(k) {
+  if (k !== state.tab) { try { window.Sting && window.Sting.play(); } catch (e) {} }
+  state.tab = k;
+  render();
+}
+function bindGo() { document.querySelectorAll('[data-go]').forEach((a) => (a.onclick = () => (a.dataset.go === 'sms' ? smsSheet() : goTab(a.dataset.go)))); }
 function txList(tx) {
   return tx.map((t) => `<div class="item" style="${t.voided ? 'opacity:.45' : ''}"><div class="ico">${TYPES[t.type][1]}</div><div class="t"><b>${TYPES[t.type][0]} · ${esc(t.wallet)}</b><small>${ftime(t.created_at)} · ${esc(t.by || '')}${t.customer_phone ? ' · ' + esc(t.customer_phone) : ''}${t.voided ? ' · ملغية' : ''}</small></div>
   <div style="text-align:left"><div class="amt">${money(t.amount)}</div><small class="pos">+${money(t.commission)}</small>${isOwner() && !t.voided ? `<br><a data-void="${t.id}" style="color:var(--red);font-size:12px;cursor:pointer">إلغاء</a>` : ''}</div></div>`).join('');
