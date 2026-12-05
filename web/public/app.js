@@ -8,9 +8,16 @@ const TYPES = { withdraw: ['سحب', '⬇️'], deposit: ['إيداع', '⬆️'
 const state = { token: localStorage.getItem('cd_token'), me: null, wallets: [], tab: 'home', sub: 'debts' };
 
 // which build is calling: sent on every API request so the server log names the app version.
-const APP_VERSION = '1.4.2';
+const APP_VERSION = '1.4.3';
 const CLIENT = (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ? 'capacitor' : 'web';
 let CLIENT_VERSION = APP_VERSION;
+// tell the Android shell about the session: native cannot read localStorage on some devices
+function notifyNative(token) {
+  try {
+    const b = window.CashdeskPush;
+    if (b && typeof b.onSession === 'function') b.onSession(token || '');
+  } catch (e) { /* web only */ }
+}
 try {
   const info = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App && window.Capacitor.Plugins.App.getInfo;
   if (info) Promise.resolve(info.call(window.Capacitor.Plugins.App)).then((i) => { if (i && i.version) CLIENT_VERSION = String(i.version); }).catch(() => {});
@@ -59,7 +66,7 @@ async function download(path, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function toast(m, err) { const t = $('#toast'); t.textContent = m; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2800); }
-function logout() { localStorage.removeItem('cd_token'); state.token = null; state.me = null; render(); }
+function logout() { localStorage.removeItem('cd_token'); notifyNative(''); state.token = null; state.me = null; render(); }
 // the tenant's subscription ran out or the shop was suspended: one clear screen instead of a toast
 function blocked(msg) {
   $('#app').innerHTML = `<div class="auth"><h1>💸 دفتر الكاش</h1><div class="card" style="margin-top:18px"><b>${esc(msg)}</b>
@@ -93,7 +100,7 @@ async function authView(mode) {
     const body = { username: val('u').trim().toLowerCase(), password: val('p') };
     if (mode === 'signup') { body.shop = val('shop'); body.name = val('name'); if (document.getElementById('sc')) body.setup_code = val('sc'); }
     const r = await api('POST', mode === 'login' ? '/login' : '/signup', body);
-    state.token = r.token; localStorage.setItem('cd_token', r.token); state.tab = 'home'; await render();
+    state.token = r.token; localStorage.setItem('cd_token', r.token); notifyNative(r.token); state.tab = 'home'; await render();
   });
   $('#go').onclick = go; $('#p').onkeydown = (e) => { if (e.key === 'Enter') go(); };
 }
