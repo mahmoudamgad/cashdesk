@@ -134,7 +134,7 @@ function openShop(id, keep) {
   $('#detail').hidden = false;
   window.scrollTo({ top: 0, behavior: 'smooth' });
 
-  $('#dhead').innerHTML = `<div class="dhead"><div><h2>${esc(t.name)}</h2>
+  $('#dhead').innerHTML = `<div class="dhead"><div class="names"><h2>${esc(t.name)}</h2>
       <div class="sub">${esc(t.owner_name || '—')} · ${esc(t.owner_username || '—')}</div></div>${pill(t)}</div>
     ${bar(t)}`;
 
