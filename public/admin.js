@@ -28,7 +28,29 @@ async function act(fn, okMsg) {
 }
 function show(which) {
   ['boot', 'login', 'recover', 'panel'].forEach((k) => { $('#' + k).hidden = k !== which; });
-  if (which !== 'panel') { closeSheet('#newbox'); closeSheet('#chpwbox'); closeSheet('#credsbox'); }
+  if (which !== 'panel') { closeSheet('#newbox'); closeSheet('#chpwbox'); closeSheet('#credsbox'); closeMenu(); }
+}
+
+/* ---- account menu (avatar in the app bar) ---- */
+function closeMenu() {
+  const m = $('#acctmenu'), b = $('#acctbtn');
+  if (m) m.hidden = true;
+  if (b) b.setAttribute('aria-expanded', 'false');
+}
+function toggleMenu(open) {
+  const m = $('#acctmenu'), b = $('#acctbtn');
+  const want = open == null ? m.hidden : open;
+  m.hidden = !want;
+  b.setAttribute('aria-expanded', String(!!want));
+  if (want) { const first = m.querySelector('.mi'); if (first) first.focus({ preventScroll: true }); }
+}
+// the signed-in admin's name, shown in the avatar button and the menu head
+function setAdmin(username) {
+  const u = String(username || '').trim() || 'الأدمن';
+  state.admin = u;
+  const letter = /^[a-z0-9]/i.test(u) ? u[0].toUpperCase() : u[0];
+  ['#avinit', '#avinit2'].forEach((s) => { const el = $(s); if (el) el.textContent = letter; });
+  ['#avname', '#avname2'].forEach((s) => { const el = $(s); if (el) el.textContent = u; });
 }
 
 /* ---- sheets ---- */
@@ -40,6 +62,7 @@ document.querySelectorAll('.modal').forEach((m) => {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   document.querySelectorAll('.modal:not([hidden])').forEach((m) => (m.hidden = true));
+  if ($('#acctmenu') && !$('#acctmenu').hidden) { closeMenu(); $('#acctbtn').focus({ preventScroll: true }); }
 });
 
 /* ---- shops ---- */
@@ -97,6 +120,10 @@ function render() {
   const counts = { all: state.list.length, open: 0, stopped: 0, expired: 0 };
   state.list.forEach((t) => counts[statusOf(t)]++);
   ['all', 'open', 'stopped', 'expired'].forEach((k) => { const el = $('#c-' + k); if (el) el.textContent = counts[k]; });
+  const sub = $('#subcount');
+  if (sub) sub.textContent = state.list.length
+    ? `${counts.all} محل · ${counts.open} مفتوح · ${counts.stopped} موقوف · ${counts.expired} منتهي`
+    : 'كل المحلات المسجلة';
   const rows = state.list.filter((t) => (state.filter === 'all' || statusOf(t) === state.filter) && matches(t));
   $('#list').innerHTML = rows.map(card).join('');
   $('#list').querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => openShop(+b.dataset.id)));
@@ -198,6 +225,23 @@ function creds(title, username, password) {
   openSheet('#credsbox');
 }
 
+/* ---- account menu wiring ---- */
+$('#acctbtn').onclick = (e) => { e.stopPropagation(); toggleMenu(); };
+document.addEventListener('click', (e) => {
+  const a = $('#acctmenu');
+  if (!a || a.hidden) return;
+  if (e.target.closest('#acctmenu') || e.target.closest('#acctbtn')) return;
+  closeMenu();
+});
+$('#acctmenu').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  const items = [...$('#acctmenu').querySelectorAll('.mi')];
+  const i = items.indexOf(document.activeElement);
+  const next = e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+  items[next].focus({ preventScroll: true });
+});
+
 /* ---- create ---- */
 function openNew() {
   $('#tn').value = ''; $('#to').value = ''; $('#tu').value = ''; $('#tp').value = ''; $('#tm').value = '1';
@@ -221,7 +265,7 @@ async function start() {
   $('#bcl').hidden = !st.needs_code; $('#bc').hidden = !st.needs_code;
   if (!st.bootstrapped) return show('boot');
   if (!token) return show('login');
-  try { await api('GET', '/me'); show('panel'); await load(); } catch { show('login'); }
+  try { const me = await api('GET', '/me'); setAdmin(me && me.admin && me.admin.username); show('panel'); await load(); } catch { show('login'); }
 }
 $('#bgo').onclick = () => act(async () => {
   const r = await fetch('/api/admin/bootstrap', {
@@ -231,6 +275,7 @@ $('#bgo').onclick = () => act(async () => {
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'حصل خطأ');
   token = j.token; localStorage.setItem('cd_admin', token);
+  setAdmin(j.admin && j.admin.username);
   show('panel'); await load(); toast('اتعمل حساب الأدمن');
 });
 $('#lgo').onclick = () => act(async () => {
@@ -241,9 +286,10 @@ $('#lgo').onclick = () => act(async () => {
   const b = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(b.error || 'بيانات الدخول غلط');
   token = b.token; localStorage.setItem('cd_admin', token);
+  setAdmin(b.admin && b.admin.username);
   show('panel'); await load();
 });
-$('#out').onclick = () => { token = ''; localStorage.removeItem('cd_admin'); closeShop(); show('login'); };
+$('#out').onclick = () => { closeMenu(); token = ''; localStorage.removeItem('cd_admin'); closeShop(); show('login'); };
 $('#forgot').onclick = () => show('recover');
 $('#backlogin').onclick = () => show('login');
 $('#back').onclick = closeShop;
@@ -256,7 +302,7 @@ $('#chips').addEventListener('click', (e) => {
 });
 
 /* ---- my password ---- */
-$('#chpw').onclick = () => { openSheet('#chpwbox'); $('#co').value = ''; $('#cn').value = ''; $('#cn2').value = ''; setTimeout(() => $('#co').focus(), 60); };
+$('#chpw').onclick = () => { closeMenu(); openSheet('#chpwbox'); $('#co').value = ''; $('#cn').value = ''; $('#cn2').value = ''; setTimeout(() => $('#co').focus(), 60); };
 $('#chpwx').onclick = () => closeSheet('#chpwbox');
 // the signed-in admin changes their own password; the server logs every other session out
 $('#cgo').onclick = () => act(async () => {
