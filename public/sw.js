@@ -1,6 +1,6 @@
 // Caches the app shell so the UI opens instantly (even while the free server is waking up).
 // API calls are never cached or queued: money data always comes live from the server.
-const V = 'cashdesk-v6';
+const V = 'cashdesk-v7';
 const SHELL = ['/', '/app.js', '/sms.js', '/style.css', '/manifest.json', '/icon-192.png', '/icon-maskable-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
