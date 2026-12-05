@@ -11,5 +11,6 @@ mobile/android/keystore.properties
 *.keystore
 *.jks
 *.apk
+!web/apk/cashdesk.apk
 .DS_Store
 *.p12

@@ -40,6 +40,10 @@ Deploy steps after a merge to `release`:
 
 **Root directory**: the service builds from `web/`. If it is ever blanked, Render looks for `package.json` at the repo root and the build fails. Rollback for a bad deploy: set Root Directory back, or redeploy the previous commit from the Deploys tab.
 
+## APK inside the image
+
+The Android build is committed at `web/apk/cashdesk.apk` (about 3.4 MB) and the Dockerfile copies it with `COPY . .`, so every deploy carries the current APK. Replacing the file needs a redeploy; the download URLs (`/app`, `/app/cashdesk.apk`) never change. `*.apk` stays git-ignored except that one path (see `.gitignore`).
+
 ## Database
 
 Neon free plan, connection string in `DATABASE_URL`. The pool is capped at 8 connections with a 15 s `statement_timeout`, keep-alive on, and a pool `error` handler so a dropped idle connection cannot crash the process.
