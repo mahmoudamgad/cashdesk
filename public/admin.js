@@ -25,8 +25,10 @@ async function act(fn, okMsg) {
   finally { busy = false; }
 }
 function show(which) {
-  ['boot', 'login', 'panel'].forEach((k) => { $('#' + k).hidden = k !== which; });
+  ['boot', 'login', 'recover', 'panel'].forEach((k) => { $('#' + k).hidden = k !== which; });
   $('#out').hidden = which !== 'panel';
+  $('#chpw').hidden = which !== 'panel';
+  if (which !== 'panel') $('#chpwbox').hidden = true;
 }
 
 function creds(title, username, password) {
@@ -139,5 +141,39 @@ $('#tgo').onclick = () => act(async () => {
   creds(body.name, r.username, r.password);
 });
 $('#out').onclick = () => { token = ''; localStorage.removeItem('cd_admin'); show('login'); };
+$('#forgot').onclick = () => show('recover');
+$('#backlogin').onclick = () => show('login');
+$('#chpw').onclick = () => { $('#chpwbox').hidden = false; $('#co').focus(); };
+$('#chpwx').onclick = () => { $('#chpwbox').hidden = true; $('#co').value = ''; $('#cn').value = ''; $('#cn2').value = ''; };
+// the signed-in admin changes their own password; the server logs every other session out
+$('#cgo').onclick = () => act(async () => {
+  const pw = $('#cn').value;
+  if (pw.length < 8) throw new Error('الباسورد الجديد 8 حروف على الأقل');
+  if (pw !== $('#cn2').value) throw new Error('تأكيد الباسورد مش مطابق');
+  const r = await api('POST', '/password', { old_password: $('#co').value, password: pw });
+  token = r.token; localStorage.setItem('cd_admin', token);
+  $('#co').value = ''; $('#cn').value = ''; $('#cn2').value = '';
+  $('#chpwbox').hidden = true;
+  toast('اتغير الباسورد');
+});
+// locked out: the server's SETUP_CODE sets a new password
+$('#rgo').onclick = () => act(async () => {
+  const pw = $('#rp').value;
+  if (pw.length < 8) throw new Error('الباسورد الجديد 8 حروف على الأقل');
+  if (pw !== $('#rp2').value) throw new Error('تأكيد الباسورد مش مطابق');
+  const j = await (async () => {
+    const r = await fetch('/api/admin/recover', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: $('#ru').value, setup_code: $('#rc').value, password: pw }),
+    });
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(b.error || 'حصل خطأ');
+    return b;
+  })();
+  $('#lp').value = pw; $('#lu').value = j.username || $('#ru').value;
+  $('#rp').value = ''; $('#rp2').value = ''; $('#rc').value = '';
+  show('login');
+  toast('اتغير الباسورد، ادخل بيه دلوقتي');
+});
 $('#lp').onkeydown = (e) => { if (e.key === 'Enter') $('#lgo').click(); };
 start();

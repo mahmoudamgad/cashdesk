@@ -139,6 +139,25 @@ const api = async (m, p, body, t) => {
     assert.equal(r.s, 200);
     assert.equal((await api('GET', '/api/me', null, r.j.token)).j.shop.subscription_end, null);
 
+    // ---- the admin changes their own password ----
+    r = await api('POST', '/api/admin/password', { old_password: 'nope', password: 'AnotherPass123!' }, adm);
+    assert.equal(r.s, 403, 'wrong current password refused');
+    r = await api('POST', '/api/admin/password', { old_password: 'AdminPass123!', password: 'short' }, adm);
+    assert.equal(r.s, 400, 'weak new password refused');
+    r = await api('POST', '/api/admin/password', { old_password: 'AdminPass123!', password: 'AnotherPass123!' }, adm);
+    assert.equal(r.s, 200, 'password changed'); const adm2 = r.j.token;
+    r = await api('GET', '/api/admin/tenants', null, adm);
+    assert.equal(r.s, 401, 'the session that changed it is retired too');
+    r = await api('GET', '/api/admin/tenants', null, adm2);
+    assert.equal(r.s, 200, 'the new session works');
+    r = await api('POST', '/api/admin/login', { username: 'root', password: 'AdminPass123!' });
+    assert.equal(r.s, 401, 'old password refused');
+    r = await api('POST', '/api/admin/login', { username: 'root', password: 'AnotherPass123!' });
+    assert.equal(r.s, 200, 'new password works');
+    // recovery is unavailable when the server has no SETUP_CODE
+    r = await api('POST', '/api/admin/recover', { username: 'root', setup_code: 'x', password: 'ThirdPass123!' });
+    assert.equal(r.s, 403, 'recovery needs SETUP_CODE on the server');
+
     // ---- legacy rename is idempotent: run the whole boot again on the same database ----
     const srv2 = await start();
     srv2.close();
