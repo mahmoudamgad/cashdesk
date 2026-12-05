@@ -36,10 +36,10 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
-      - name: Run the ten suites (fresh schema before each)
+      - name: Run the eleven suites (fresh schema before each)
         run: |
           set -e
-          for t in test test2 test3 test4 test5 test-sms test-admin test-admin2 test-migrate test-wallets; do
+          for t in test test2 test3 test4 test5 test-sms test-admin test-admin2 test-migrate test-wallets test-push; do
             echo "::group::$t"
             psql -h localhost -U ci -d cashdesk_test -q -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
             node $t.js

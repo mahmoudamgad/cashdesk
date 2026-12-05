@@ -16,7 +16,7 @@ html,body{margin:0;background:var(--bg);color:var(--ink);
   font-family:'Cairo',system-ui,-apple-system,'Segoe UI',Tahoma,sans-serif;font-size:16px;line-height:1.6}
 body{background-image:radial-gradient(1200px 420px at 100% -160px,rgba(18,163,122,.14),transparent 70%),
   radial-gradient(900px 380px at 0% -200px,rgba(11,106,79,.12),transparent 70%);background-repeat:no-repeat}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
 [hidden]{display:none!important}
 .wrap{max-width:1040px;margin:0 auto;padding:14px 14px 70px}
 
@@ -137,6 +137,7 @@ button,input,select{font:inherit;color:inherit}
 .kv span{display:block;color:var(--mut);font-size:12px;font-weight:600}
 .kv b{display:block;font-size:15px;font-weight:700;margin-top:2px;word-break:break-word}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
+textarea{min-height:96px;resize:vertical;line-height:1.6}
 .muted{color:var(--mut);font-size:12.5px;line-height:1.7}
 .cred{background:#0f2b22;color:#eafff5;border-radius:16px;padding:15px;font-family:ui-monospace,Menlo,Consolas,monospace;
   font-size:15px;word-break:break-all;line-height:1.9;margin-top:10px}
@@ -149,8 +150,8 @@ button,input,select{font:inherit;color:inherit}
 .card{background:var(--card);border-radius:var(--rad);padding:20px;box-shadow:var(--sh);border:1px solid #eef3f0;margin-bottom:14px}
 .card>b,.card h2{margin:0 0 4px;font-size:17px;display:block}
 label{display:block;font-size:13px;font-weight:700;color:#3c5148;margin:12px 0 6px}
-input,select{width:100%;min-height:50px;border:1.5px solid var(--line);background:#fbfdfc;border-radius:14px;padding:12px 14px;outline:none}
-input:focus,select:focus{border-color:var(--g2);background:#fff;box-shadow:0 0 0 4px rgba(18,163,122,.12)}
+input,select,textarea{width:100%;min-height:50px;border:1.5px solid var(--line);background:#fbfdfc;border-radius:14px;padding:12px 14px;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--g2);background:#fff;box-shadow:0 0 0 4px rgba(18,163,122,.12)}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media (max-width:520px){.row2{grid-template-columns:1fr}}
 .authcard{max-width:430px;margin:8vh auto 0}

@@ -19,6 +19,7 @@ One Postgres database holds every shop. The schema lives in `web/schema.sql` and
 | `users` | id, tenant_id, name, username (globally unique), pass_hash, role (`owner`/`staff`), active, created_at, pw_ver | Shop accounts. `pw_ver` invalidates older sessions on password change. |
 | `audit_log` | id, tenant_id (nullable), user_id (nullable), action, detail (JSON text, max 500 chars), created_at | Tenant actions carry the user; admin actions carry `admin:<action>` as the action and `NULL` user_id, with the admin username in `detail`. `tenant_id` is nullable for actions that belong to no shop (changing the admin password). |
 | `idem_keys` | k (PK), status, body, created_at | Idempotency records: `k` = `<user id>:<path with ids collapsed>:<Idempotency-Key>`. Rows without a body older than 60 s are reclaimed; rows are purged after 2 days at boot. |
+| `device_tokens` | id, tenant_id, user_id, token (unique), platform, app_version, device, created_at, updated_at | One row per phone that allowed notifications. Written by `POST /api/push/token`; the token is unique, so a re-register updates the owner instead of adding a row. Index `device_tokens_user (tenant_id, user_id)`. |
 
 ## Shop tables
 

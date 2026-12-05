@@ -14,19 +14,19 @@ A Capacitor 6 shell that opens the live site. There is no copy of the app inside
 
 | Key | Value |
 | --- | --- |
-| `appId` | `com.mahmoudamgad.cashdesk` |
+| `appId` | `com.upclicks.cashdesk` |
 | `appName` | `دفتر الكاش` |
 | `webDir` | `www` |
-| `server.url` | `https://cashdesk-75c5.onrender.com` |
+| `server.url` | `https://cash.173.249.40.135.sslip.io` |
 | `server.cleartext` | `false` |
-| `server.allowNavigation` | `["cashdesk-75c5.onrender.com"]` |
+| `server.allowNavigation` | `["cash.173.249.40.135.sslip.io"]` |
 | `android.backgroundColor` | `#f4f7f5` |
 
-`AndroidManifest.xml` requests only `android.permission.INTERNET`; there is no SMS, notification, location or storage permission. `MainActivity` is an empty `BridgeActivity`.
+`AndroidManifest.xml` requests `INTERNET` and `POST_NOTIFICATIONS`; there is no SMS, location or storage permission. `MainActivity` extends `BridgeActivity` and adds the push wiring described below.
 
 ## Build environment
 
-JDK 17, Android SDK platform 34, build-tools 34. `minSdkVersion 22` (Android 5.1+), `compileSdkVersion 34`, `targetSdkVersion 34`, `versionCode 1`, `versionName "1.0"`.
+JDK 17, Android SDK platform 34, build-tools 34. `minSdkVersion 22` (Android 5.1+), `compileSdkVersion 34`, `targetSdkVersion 34`, `versionCode 4`, `versionName "1.3.0"`.
 
 ## Building a signed release APK
 
@@ -61,10 +61,19 @@ The APK is published as a GitHub release asset, not through Play. The first one 
 
 Install instructions given to the owner: open the release link in Chrome on the phone, download, tap the file, allow "install from unknown sources" when Android asks, and choose "install anyway" if Play Protect warns about the self-signed certificate.
 
+## Push notifications (FCM)
+
+The app registers each phone with the server so the super admin can send a notification to it.
+
+- **Firebase**: project `upclicks-cashdesk`, Android app `com.upclicks.cashdesk`. `mobile/android/app/google-services.json` is the console's own file and is committed: it holds no secret (it is the client config). The `com.google.gms.google-services` plugin is applied from `app/build.gradle` while that file exists.
+- **Permission**: `POST_NOTIFICATIONS` is declared in the manifest and asked for at runtime on Android 13+ (`MainActivity`). A phone registers its token only when notifications are allowed.
+- **Token registration**: `PushRegistrar` reads the page's session token (`localStorage.cd_token` in the WebView) and posts the FCM token to `POST /api/push/token` with that session, so the server binds the device to the logged-in user and shop. It runs on start, on resume, when the permission answer arrives, and from `PushMessagingService.onNewToken` on a token refresh. When the page has no session any more it calls `/api/push/token/remove`. The base URL comes from the loaded page, with `https://cash.173.249.40.135.sslip.io` as the fallback during a cold start.
+- **Receiving**: `PushMessagingService` shows the notification itself while the app is open (Android shows nothing on its own then) and creates the `cashdesk` channel, which is also the manifest's default channel for notifications shown while the app is closed. Title and body come from the message; the app invents no copy.
+- **Server side**: sending needs `FIREBASE_SERVICE_ACCOUNT_JSON` (see the deploy doc). The admin panel's composer and `POST /api/admin/push/send` use it.
+
 ## Known limits
 
 - No automatic SMS reading (a web app cannot read the inbox; the paste/share parser in the web app is the substitute).
-- No push notifications.
 - Nothing works offline.
 - Not on Play Store, so Play Protect shows a warning and updates are manual downloads.
 - Real-device behaviour after a long idle period depends on the free Render instance waking up (about 50 s), which the app shows as a banner.
