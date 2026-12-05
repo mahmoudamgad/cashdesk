@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
+import android.webkit.CookieManager;
 import android.webkit.WebView;
 
 import androidx.core.content.ContextCompat;
@@ -97,6 +98,10 @@ final class PushRegistrar {
         String fromPage = pageJwt();
 
         // the page says there is no session: this phone must stop receiving that shop's notifications
+        if (fromPage != null && fromPage.isEmpty()) {
+            String ck = cookieJwt();
+            if (ck != null && !ck.isEmpty()) { fromPage = ck; beacon(c, "cookie_session"); }
+        }
         String storedJwt = p.getString(K_JWT, null);
         if (fromPage != null && fromPage.isEmpty() && storedJwt == null) {
             // neither the page nor the shell knows a session: nothing to register
@@ -214,6 +219,24 @@ final class PushRegistrar {
             }
         }
         return w;
+    }
+
+    /** The page also leaves its session in a cookie, which native can read without touching the WebView. */
+    private static String cookieJwt() {
+        try {
+            String all = CookieManager.getInstance().getCookie(baseUrl());
+            if (all == null) return null;
+            for (String part : all.split(";")) {
+                String kv = part.trim();
+                if (kv.startsWith("cd_push_session=")) {
+                    String v = kv.substring("cd_push_session=".length()).trim();
+                    return v.isEmpty() ? "" : v;
+                }
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static String pageJwt() {
