@@ -5,7 +5,7 @@ if (url) {
   const { Pool, types } = require('pg');
   types.setTypeParser(1700, parseFloat);
   types.setTypeParser(20, (v) => parseInt(v, 10));
-  const pool = new Pool({ connectionString: url.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, ''), ssl: { rejectUnauthorized: false }, max: 8, connectionTimeoutMillis: 20000, idleTimeoutMillis: 30000, statement_timeout: 15000, keepAlive: true });
+  const pool = new Pool({ connectionString: url.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, ''), ssl: process.env.DATABASE_SSL === 'off' ? false : { rejectUnauthorized: false }, max: 8, connectionTimeoutMillis: 20000, idleTimeoutMillis: 30000, statement_timeout: 15000, keepAlive: true });
   // Neon closes idle connections; without this handler an 'error' event on an idle client would crash the process.
   pool.on('error', (e) => console.error('pg pool error:', e.code || '', e.message));
   impl = {

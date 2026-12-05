@@ -1,0 +1,34 @@
+# Whole stack locally: app + throwaway Postgres.
+#   docker compose up --build        then open http://localhost:3000
+# Data lives in the "pgdata" volume. Reset everything: docker compose down -v
+# Local-only secrets below. Never reuse them anywhere real.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cashdesk
+      POSTGRES_PASSWORD: cashdesk
+      POSTGRES_DB: cashdesk
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cashdesk -d cashdesk"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    build: ./web
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgres://cashdesk:cashdesk@db:5432/cashdesk
+      DATABASE_SSL: "off"          # local Postgres has no TLS; leave unset in production
+      JWT_SECRET: local-dev-secret-change-me
+      SETUP_CODE: local-setup-code  # needed for first signup when NODE_ENV=production
+volumes:
+  pgdata:
