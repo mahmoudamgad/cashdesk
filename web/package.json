@@ -1,6 +1,6 @@
 {
   "name": "cashdesk",
-  "version": "1.3.0",
+  "version": "1.4.6",
   "description": "دفتر الكاش - wallet shop manager",
   "main": "server.js",
   "scripts": {
