@@ -361,13 +361,16 @@ function devCard(d) {
 }
 function renderDevices() {
   const r = state.dev || { devices: [], total: 0, page: 1, pages: 1 };
-  const off = r.push && !r.push.on ? ' · الإشعارات مش متظبطة على السيرفر' : '';
-  $('#devcount').textContent = (r.total ? `${r.total} جهاز مسجل` : 'مفيش أجهزة مسجلة') + off;
+  const off = r.push && !r.push.on ? 'الإشعارات مش متظبطة على السيرفر' : '';
+  const dsel = $('#dshop');
+  const shopLbl = dsel && dsel.value !== '0' && dsel.selectedIndex > 0 ? dsel.options[dsel.selectedIndex].textContent.trim() : '';
+  const head = r.total ? `${r.total} جهاز مسجل${shopLbl ? ' في ' + shopLbl : ''}` : '';
+  $('#devcount').textContent = [head, off].filter(Boolean).join(' · ');
   $('#devlist').innerHTML = r.devices.map(devCard).join('');
   $('#devlist').querySelectorAll('[data-dev]').forEach((b) => (b.onclick = () => openDevSend(+b.dataset.dev)));
   const empty = $('#dempty');
   empty.hidden = r.devices.length > 0;
-  if (!r.devices.length) empty.innerHTML = '<b>مفيش أجهزة مسجلة</b>التسجيل بيبدأ لما حد يفتح نسخة التطبيق اللي فيها الإشعارات ويدخل بحسابه.';
+  if (!r.devices.length) empty.innerHTML = `<b>مفيش أجهزة مسجلة${shopLbl ? ' في ' + esc(shopLbl) : ''}</b>التسجيل بيبدأ لما حد يفتح نسخة التطبيق اللي فيها الإشعارات ويدخل بحسابه.`;
   $('#dpager').hidden = r.pages <= 1;
   $('#dpageinfo').textContent = `صفحة ${r.page} من ${r.pages}`;
   $('#dprev').disabled = r.page <= 1;
