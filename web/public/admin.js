@@ -4,7 +4,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let token = localStorage.getItem('cd_admin') || '';
 let busy = false;
-const state = { list: [], filter: 'all', q: '', open: null };
+const state = { list: [], filter: 'all', q: '', open: null, dev: null, devPage: 1, devSend: null };
 
 function toast(m, err) {
   const t = $('#msg'); t.textContent = m; t.className = err ? 'err' : ''; t.hidden = false;
@@ -28,7 +28,7 @@ async function act(fn, okMsg) {
 }
 function show(which) {
   ['boot', 'login', 'recover', 'panel'].forEach((k) => { $('#' + k).hidden = k !== which; });
-  if (which !== 'panel') { closeSheet('#newbox'); closeSheet('#chpwbox'); closeSheet('#credsbox'); closeSheet('#notifybox'); closeMenu(); }
+  if (which !== 'panel') { closeSheet('#newbox'); closeSheet('#chpwbox'); closeSheet('#credsbox'); closeSheet('#notifybox'); closeSheet('#devbox'); closeMenu(); }
 }
 
 /* ---- account menu (avatar in the app bar) ---- */
@@ -303,6 +303,99 @@ $('#nsend').onclick = () => act(async () => {
   $('#nresult').textContent = `اتبعت لـ ${r.sent} جهاز من ${r.devices}` + (r.failed ? ` · فشل ${r.failed}${errs}` : '') + '.';
   toast('اتبعت');
   audience();
+});
+
+/* ---- registered devices (super admin) ---- */
+// every phone that registered an FCM token: which shop and user it belongs to, the platform and app version it
+// reported, the IP it registered from, when it was first and last seen, and whether it is still active.
+// same dd/mm/yyyy as the shop screen, plus the time, so the two screens read the same way
+function seenAt(v) {
+  if (!v) return 'مش متسجل';
+  const d = new Date(v);
+  const hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0');
+  return `${dmy(String(v).slice(0, 10))} · ${hh}:${mm}`;
+}
+const orDash = (v) => (v == null || v === '' ? 'مش متسجل' : v);
+function devCard(d) {
+  return `<div class="dcard">
+    <div class="dhead"><div class="names"><h2>${esc(d.device || 'جهاز بدون اسم')}</h2>
+      <div class="sub">${esc(d.shop)} · ${esc(d.user_name)} <span class="muted">(${esc(d.username)})</span> · #${d.id}</div></div>
+      <span class="pill ${d.active ? 'ok' : 'bad'}">${d.active ? 'شغال' : 'متوقف'}</span></div>
+    <div class="kvg">
+      <div class="kv"><span>المنصة</span><b>${esc(orDash(d.platform))}</b></div>
+      <div class="kv"><span>إصدار التطبيق</span><b>${esc(orDash(d.app_version))}</b></div>
+      <div class="kv"><span>IP أول تسجيل</span><b>${esc(orDash(d.ip))}</b></div>
+      <div class="kv"><span>آخر IP</span><b>${esc(orDash(d.last_ip))}</b></div>
+      <div class="kv"><span>أول ظهور</span><b>${esc(seenAt(d.created_at))}</b></div>
+      <div class="kv"><span>آخر ظهور</span><b>${esc(seenAt(d.last_seen_at))}</b></div>
+      ${d.last_error ? `<div class="kv"><span>آخر خطأ من FCM</span><b>${esc(d.last_error)}</b></div>` : ''}
+    </div>
+    <div class="acts"><button class="btn soft sm" data-dev="${d.id}">إرسال إشعار للجهاز</button></div>
+  </div>`;
+}
+function renderDevices() {
+  const r = state.dev || { devices: [], total: 0, page: 1, pages: 1 };
+  const off = r.push && !r.push.on ? ' · الإشعارات مش متظبطة على السيرفر' : '';
+  $('#devcount').textContent = (r.total ? `${r.total} جهاز مسجل` : 'مفيش أجهزة مسجلة') + off;
+  $('#devlist').innerHTML = r.devices.map(devCard).join('');
+  $('#devlist').querySelectorAll('[data-dev]').forEach((b) => (b.onclick = () => openDevSend(+b.dataset.dev)));
+  const empty = $('#dempty');
+  empty.hidden = r.devices.length > 0;
+  if (!r.devices.length) empty.innerHTML = '<b>مفيش أجهزة مسجلة</b>التسجيل بيبدأ لما حد يفتح نسخة التطبيق اللي فيها الإشعارات ويدخل بحسابه.';
+  $('#dpager').hidden = r.pages <= 1;
+  $('#dpageinfo').textContent = `صفحة ${r.page} من ${r.pages}`;
+  $('#dprev').disabled = r.page <= 1;
+  $('#dnext').disabled = r.page >= r.pages;
+}
+async function loadDevices() {
+  const tenant = +$('#dshop').value || 0;
+  state.dev = await api('GET', `/push/devices?tenant_id=${tenant}&page=${state.devPage || 1}&limit=20`);
+  renderDevices();
+}
+function openDevices() {
+  $('#listview').hidden = true; $('#detail').hidden = true; $('#devices').hidden = false;
+  $('#dshop').innerHTML = '<option value="0">كل المحلات</option>' +
+    state.list.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  state.devPage = 1;
+  window.scrollTo({ top: 0 });
+  return act(loadDevices);
+}
+function closeDevices() {
+  $('#devices').hidden = true;
+  if (state.open) { $('#listview').hidden = true; openShop(state.open, true); }
+  else { $('#listview').hidden = false; }
+}
+// one device: the same sender the composer uses, addressed by row id
+function openDevSend(id) {
+  const d = ((state.dev && state.dev.devices) || []).find((x) => x.id === id);
+  if (!d) return;
+  state.devSend = id;
+  $('#devwho').textContent = `${d.shop} · ${d.user_name} · ${d.device || 'جهاز بدون اسم'} · #${d.id}`;
+  $('#dvt').value = ''; $('#dvb').value = ''; $('#dvresult').textContent = '';
+  openSheet('#devbox');
+  setTimeout(() => $('#dvt').focus(), 60);
+}
+$('#devicesbtn').onclick = () => openDevices();
+$('#dback').onclick = closeDevices;
+$('#dshop').onchange = () => { state.devPage = 1; act(loadDevices); };
+$('#dprev').onclick = () => { if (state.devPage > 1) { state.devPage--; act(loadDevices); } };
+$('#dnext').onclick = () => { if (state.dev && state.devPage < state.dev.pages) { state.devPage++; act(loadDevices); } };
+// a whole shop from the same screen: opens the composer already pointed at the chosen shop
+$('#dshopnotify').onclick = () => {
+  const id = +$('#dshop').value || 0;
+  openNotify();
+  if (id) { $('#nw').value = String(id); audience(); }
+};
+$('#devx').onclick = () => closeSheet('#devbox');
+$('#dvsend').onclick = () => act(async () => {
+  const title = $('#dvt').value.trim(), body = $('#dvb').value.trim();
+  if (!title) throw new Error('العنوان مطلوب');
+  if (!body) throw new Error('النص مطلوب');
+  const r = await api('POST', '/push/send', { title, body, device_id: state.devSend });
+  const one = (r.results || [])[0] || {};
+  $('#dvresult').textContent = one.ok ? 'اتبعت للجهاز ده.' : `فشل الإرسال${one.code ? ': ' + one.code : ''}.`;
+  toast(one.ok ? 'اتبعت' : 'فشل', !one.ok);
+  await loadDevices();
 });
 
 /* ---- auth ---- */

@@ -148,7 +148,7 @@ Limits: `withdraw` totals are compared to `daily_limit`/`monthly_limit`; `deposi
 
 | Method | Path | Auth | Body | Notes |
 | --- | --- | --- | --- | --- |
-| POST | `/api/push/token` | auth | `{token, platform?, app_version?, device?}` | Registers the phone's FCM token for the caller's user and shop. The token is unique: registering the same phone again updates that row (so a phone that changes hands moves to the new user) |
+| POST | `/api/push/token` | auth | `{token, platform?, app_version?, device?}` | Registers the phone's FCM token for the caller's user and shop. The token is unique: registering the same phone again updates that row (so a phone that changes hands moves to the new user). The server also stores the caller's IP (`ip` on the first call, `last_ip` on every call) and `last_seen_at`; anything the app never sends stays null |
 | POST | `/api/push/token/remove` | auth | `{token}` | Drops the token, but only if it belongs to the caller. `{ok, removed:0\|1}` |
 
 Sending needs `FIREBASE_SERVICE_ACCOUNT_JSON` on the server. Without it the endpoints still answer and the answer says push is off (`push: "off"`), and the boot log has one `push_off` line with the reason.
@@ -169,7 +169,8 @@ Sending needs `FIREBASE_SERVICE_ACCOUNT_JSON` on the server. Without it the endp
 | POST | `/api/admin/tenants/:id/status` | admin | `{suspended}` | Clears the user cache for that tenant so open sessions stop at once |
 | POST | `/api/admin/tenants/:id/owner-password` | admin | – | Returns `{username, password}` once; bumps `pw_ver` |
 | GET | `/api/admin/push/audience?tenant_id=` | admin | – | `{devices, shops, push:{on,project,reason}}` for every shop (`0` or omitted) or one shop. Drives the count shown before a send |
-| POST | `/api/admin/push/send` | admin | `{title, body, tenant_id?}` or `{title, body, token}` | One notification to every phone of every shop, of one shop, or of one device. Returns `{sent, failed, removed, errors, devices, title, body}`; max 30 sends per admin per hour; `403 code: push_off` when the key is missing |
+| GET | `/api/admin/push/devices?tenant_id=&page=&limit=` | admin | – | The registered devices screen: `{devices:[{id,tenant_id,shop,user_id,username,user_name,platform,app_version,device,ip,last_ip,created_at,last_seen_at,active,last_error}], total, page, pages, limit, push}`. `limit` 5..50 (default 20), newest `last_seen_at` first |
+| POST | `/api/admin/push/send` | admin | `{title, body, tenant_id?}`, `{title, body, token}` or `{title, body, device_id}` | One notification to every phone of every shop, of one shop, of one device by token, or of one device by its row id. Returns `{sent, failed, removed, errors, results:[{id, ok, code}], devices, title, body}`; the token itself never comes back. A token FCM reports as dead is kept but marked `active=false` with `last_error`, so the devices screen still shows the phone. Max 30 sends per admin per hour; `403 code: push_off` when the key is missing |
 
 ## Health
 

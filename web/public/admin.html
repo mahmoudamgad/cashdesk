@@ -93,6 +93,7 @@
           <p id="subcount">كل المحلات المسجلة</p>
         </div>
         <div class="acts">
+          <button class="btn soft" id="devicesbtn">الأجهزة</button>
           <button class="btn soft" id="notify">إشعار</button>
           <button class="btn prim" id="add">+ إضافة جديد</button>
         </div>
@@ -112,6 +113,28 @@
       </div>
       <div id="list" class="grid"></div>
       <div id="empty" class="empty" hidden></div>
+    </section>
+
+    <!-- registered devices -->
+    <section id="devices" hidden>
+      <button class="back" id="dback">→ رجوع للمحلات</button>
+      <div class="pagehead">
+        <div class="pagehead-t">
+          <h2>الأجهزة المسجلة</h2>
+          <p id="devcount">الأجهزة اللي سجلت توكن الإشعارات</p>
+        </div>
+        <div class="acts" style="display:flex;gap:8px;align-items:center;flex-wrap:nowrap">
+          <select id="dshop" aria-label="فلترة بالمحل" style="max-width:200px"><option value="0">كل المحلات</option></select>
+          <button class="btn soft" id="dshopnotify" style="white-space:nowrap">إشعار المحل</button>
+        </div>
+      </div>
+      <div id="devlist" class="grid"></div>
+      <div class="acts" id="dpager" hidden style="margin-top:14px;justify-content:center">
+        <button class="btn soft sm" id="dprev">السابق</button>
+        <span class="muted" id="dpageinfo"></span>
+        <button class="btn soft sm" id="dnext">التالي</button>
+      </div>
+      <div id="dempty" class="empty" hidden></div>
     </section>
 
     <!-- one shop -->
@@ -152,6 +175,18 @@
     </div>
     <div class="muted" style="margin-top:12px">لو سبت كلمة السر فاضية، هتتولد واحدة قوية وتظهر مرة واحدة بس. ابعتها لصاحب المحل، وهو يقدر يغيرها بعدين.</div>
     <div style="margin-top:16px"><button class="btn prim block" id="tgo">إنشاء المحل</button></div>
+  </div>
+</div>
+
+<!-- send to one device -->
+<div class="modal" id="devbox" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="devtitle">
+    <div class="sheet-head"><h3 id="devtitle">إرسال إشعار لجهاز</h3><button class="x" id="devx" aria-label="إغلاق">✕</button></div>
+    <div class="muted" id="devwho"></div>
+    <label for="dvt">العنوان</label><input id="dvt" maxlength="80" placeholder="عنوان الإشعار">
+    <label for="dvb">النص</label><textarea id="dvb" maxlength="500" rows="3" placeholder="نص الإشعار"></textarea>
+    <div style="margin-top:16px"><button class="btn prim block" id="dvsend">إرسال</button></div>
+    <div class="muted" id="dvresult" style="margin-top:12px"></div>
   </div>
 </div>
 

@@ -103,3 +103,9 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   token TEXT NOT NULL UNIQUE, platform TEXT NOT NULL DEFAULT 'android', app_version TEXT, device TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS device_tokens_user ON device_tokens(tenant_id, user_id);
+-- what the admin devices screen shows: where the phone registered from and when it was last seen
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS ip TEXT;
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS last_ip TEXT;
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS last_error TEXT;
