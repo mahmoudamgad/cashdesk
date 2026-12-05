@@ -18,6 +18,13 @@ function notifyNative(token) {
     if (b && typeof b.onSession === 'function') b.onSession(token || '');
   } catch (e) { /* web only */ }
 }
+
+// the shell may attach its bridge after the page has loaded: hand it the session again on boot
+if (state.token) {
+  notifyNative(state.token);
+  setTimeout(() => notifyNative(state.token), 1200);
+  setTimeout(() => notifyNative(state.token), 4000);
+}
 try {
   const info = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App && window.Capacitor.Plugins.App.getInfo;
   if (info) Promise.resolve(info.call(window.Capacitor.Plugins.App)).then((i) => { if (i && i.version) CLIENT_VERSION = String(i.version); }).catch(() => {});
