@@ -27,6 +27,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         PushRegistrar.attach(this);
+        PushRegistrar.bootBeacon(this);
         PushMessagingService.ensureChannel(this);
         askForNotifications();
         // the session lives in the page, which is loaded from the server, so the first attempt is repeated
